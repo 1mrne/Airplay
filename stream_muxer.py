@@ -409,6 +409,7 @@ class CompressedReplayBuffer:
         self._audio: deque[Tuple[float, bytes]] = deque()
         self._video_bytes = 0
         self._audio_bytes = 0
+        self._need_pli = False
 
     def clear(self) -> None:
         with self._lock:
@@ -416,6 +417,14 @@ class CompressedReplayBuffer:
             self._audio.clear()
             self._video_bytes = 0
             self._audio_bytes = 0
+            self._need_pli = False
+
+    def consume_pli_request(self) -> bool:
+        """Return True once if a giant open GOP forced a cap reset and needs a fresh IDR."""
+        with self._lock:
+            val = self._need_pli
+            self._need_pli = False
+            return val
 
     @property
     def has_video(self) -> bool:
@@ -476,13 +485,17 @@ class CompressedReplayBuffer:
             self._video_bytes -= len(old)
 
         # Hard memory cap fallback: drop oldest GOPs while over max_bytes.
-        while self._video_bytes > self._max_bytes and len(self._video) > 1:
+        while self._video_bytes > self._max_bytes and self._video:
             next_idr = None
             for idx in range(1, len(self._video)):
                 if self._video[idx][1]:
                     next_idr = idx
                     break
             if next_idr is None:
+                # Single open GOP exceeded max_bytes — reset cleanly and request a fresh IDR.
+                self._video.clear()
+                self._video_bytes = 0
+                self._need_pli = True
                 break
             for _ in range(next_idr):
                 _, _, old = self._video.popleft()
@@ -555,21 +568,42 @@ class CompressedReplayBuffer:
 # ---------------------------------------------------------------------------
 # FFmpeg remux helpers (zero video re-encoding)
 # ---------------------------------------------------------------------------
-def _run_ffmpeg_cmd(cmd: List[str], timeout_sec: float = 60.0) -> Tuple[int, str]:
+def _run_ffmpeg_cmd(
+    cmd: List[str],
+    timeout_sec: float = 60.0,
+    proc_holder: Optional[List[subprocess.Popen]] = None,
+) -> Tuple[int, str]:
+    proc: Optional[subprocess.Popen] = None
     try:
-        res = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
             errors="replace",
-            timeout=timeout_sec,
             creationflags=_CREATE_NO_WINDOW,
         )
-        return res.returncode, (res.stderr or res.stdout or "").strip()
+        if proc_holder is not None:
+            proc_holder.append(proc)
+        stdout, stderr = proc.communicate(timeout=timeout_sec)
+        return proc.returncode, (stderr or stdout or "").strip()
     except subprocess.TimeoutExpired:
+        if proc is not None:
+            try:
+                proc.kill()
+                proc.communicate(timeout=2.0)
+            except Exception:
+                pass
         return -1, f"FFmpeg timed out after {int(timeout_sec)}s"
     except Exception as exc:
         return -1, str(exc)
+    finally:
+        if proc_holder is not None and proc is not None:
+            try:
+                proc_holder.remove(proc)
+            except ValueError:
+                pass
 
 
 def _remux_ts_and_mka_to_mp4(
@@ -578,6 +612,7 @@ def _remux_ts_and_mka_to_mp4(
     mka_path: Optional[Path],
     out_path: Path,
     timeout_sec: float = 90.0,
+    proc_holder: Optional[List[subprocess.Popen]] = None,
 ) -> Tuple[bool, str]:
     """Remux HEVC MPEG-TS (+ optional AAC-ELD .mka) into MP4 with ``-c:v copy``."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -609,7 +644,7 @@ def _remux_ts_and_mka_to_mp4(
             "+faststart",
             str(out_path),
         ]
-        rc, err = _run_ffmpeg_cmd(cmd_av, timeout_sec=timeout_sec)
+        rc, err = _run_ffmpeg_cmd(cmd_av, timeout_sec=timeout_sec, proc_holder=proc_holder)
         if rc == 0 and out_path.exists() and out_path.stat().st_size > 0:
             return True, f"Saved (HEVC copy + AAC): {out_path}"
 
@@ -632,7 +667,7 @@ def _remux_ts_and_mka_to_mp4(
         "+faststart",
         str(out_path),
     ]
-    rc, err = _run_ffmpeg_cmd(cmd_v, timeout_sec=timeout_sec)
+    rc, err = _run_ffmpeg_cmd(cmd_v, timeout_sec=timeout_sec, proc_holder=proc_holder)
     if rc == 0 and out_path.exists() and out_path.stat().st_size > 0:
         return True, f"Saved (HEVC copy): {out_path}"
     return False, f"FFmpeg remux failed: {err or f'exit code {rc}'}"
@@ -643,6 +678,7 @@ def mux_replay_to_mp4(
     video_frames: List[Tuple[float, bool, bytes]],
     audio_frames: List[Tuple[float, bytes]],
     out_path: Path,
+    proc_holder: Optional[List[subprocess.Popen]] = None,
 ) -> Tuple[bool, str]:
     """Remux a replay buffer snapshot into an MP4 file with ``-c:v copy``."""
     if not video_frames:
@@ -663,7 +699,9 @@ def mux_replay_to_mp4(
             if a_count > 0:
                 use_mka = mka_path
 
-        return _remux_ts_and_mka_to_mp4(ffmpeg_exe, ts_path, use_mka, out_path)
+        return _remux_ts_and_mka_to_mp4(
+            ffmpeg_exe, ts_path, use_mka, out_path, proc_holder=proc_holder
+        )
     finally:
         for p in (ts_path, mka_path):
             try:
@@ -803,6 +841,21 @@ class DirectStreamRecorder:
         self._audio_frames = 0
         self._started_on_key = False
         self._last_error: str = ""
+        self._write_error: str = ""
+        self._ffmpeg_procs: List[subprocess.Popen] = []
+
+    def cancel_remux(self) -> None:
+        """Terminate any active FFmpeg remux subprocess cleanly."""
+        for proc in list(self._ffmpeg_procs):
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        proc.kill()
+            except Exception:
+                pass
 
     @property
     def is_recording(self) -> bool:
@@ -833,18 +886,55 @@ class DirectStreamRecorder:
             if self._active:
                 return False, "Direct recording is already active."
             self._last_error = ""
+            self._write_error = ""
             captures_dir.mkdir(parents=True, exist_ok=True)
             ts_str = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
             out_path = captures_dir / f"record_{ts_str}.mp4"
             tmp_dir = Path(tempfile.mkdtemp(prefix="airplay_drec_"))
             ts_path = tmp_dir / "live.ts"
             aud_path = tmp_dir / "live.aud"
+            ts_fp = None
+            aud_fp = None
             try:
                 ts_fp = open(ts_path, "wb")
                 aud_fp = open(aud_path, "wb")
+                ts_writer = _HevcTsWriter(ts_fp)
+                base_ts: Optional[float] = None
+                video_frames = 0
+                audio_frames = 0
+                started_on_key = False
+
+                # Seed with the latest IDR GOP (if available) so recording starts instantly.
+                if seed_gop:
+                    for ts, is_key, au in seed_gop:
+                        if not au:
+                            continue
+                        if not started_on_key:
+                            if not is_key:
+                                continue
+                            started_on_key = True
+                            base_ts = ts
+                        pts_90k = max(0, int(round((ts - base_ts) * 90000.0)))
+                        ts_writer.write_frame(au, is_key, pts_90k)
+                        video_frames += 1
+
+                if seed_audio and started_on_key:
+                    for ts, aac_bytes in seed_audio:
+                        if not aac_bytes:
+                            continue
+                        aud_fp.write(struct.pack("<dI", ts, len(aac_bytes)))
+                        aud_fp.write(aac_bytes)
+                        audio_frames += 1
             except OSError as exc:
+                for fp in (ts_fp, aud_fp):
+                    if fp is not None:
+                        try:
+                            fp.close()
+                        except OSError:
+                            pass
                 self._cleanup_dir(tmp_dir)
-                self._last_error = f"Could not open temp recording files: {exc}"
+                self._active = False
+                self._last_error = f"Could not initialize recording files: {exc}"
                 return False, self._last_error
 
             self._ffmpeg_exe = ffmpeg_exe
@@ -854,37 +944,12 @@ class DirectStreamRecorder:
             self._aud_path = aud_path
             self._ts_fp = ts_fp
             self._aud_fp = aud_fp
-            self._ts_writer = _HevcTsWriter(ts_fp)
-            self._base_ts = None
-            self._video_frames = 0
-            self._audio_frames = 0
-            self._started_on_key = False
+            self._ts_writer = ts_writer
+            self._base_ts = base_ts
+            self._video_frames = video_frames
+            self._audio_frames = audio_frames
+            self._started_on_key = started_on_key
             self._active = True
-
-            # Seed with the latest IDR GOP (if available) so recording starts instantly.
-            if seed_gop:
-                for ts, is_key, au in seed_gop:
-                    if not au:
-                        continue
-                    if not self._started_on_key:
-                        if not is_key:
-                            continue
-                        self._started_on_key = True
-                        self._base_ts = ts
-                    pts_90k = max(0, int(round((ts - self._base_ts) * 90000.0)))
-                    self._ts_writer.write_frame(au, is_key, pts_90k)
-                    self._video_frames += 1
-
-            if seed_audio and self._started_on_key:
-                for ts, aac_bytes in seed_audio:
-                    if not aac_bytes:
-                        continue
-                    try:
-                        self._aud_fp.write(struct.pack("<dI", ts, len(aac_bytes)))
-                        self._aud_fp.write(aac_bytes)
-                        self._audio_frames += 1
-                    except OSError:
-                        break
 
             return True, f"Direct stream recording started -> {out_path.name}"
 
@@ -910,7 +975,9 @@ class DirectStreamRecorder:
                 self._ts_writer.write_frame(au_bytes, is_key, pts_90k)
                 self._video_frames += 1
             except OSError as exc:
-                self._last_error = f"Disk write error during recording: {exc}"
+                self._write_error = f"Disk write error during recording: {exc}"
+                self._last_error = self._write_error
+                self._active = False
 
     def push_audio(self, aac_bytes: bytes, ts: Optional[float] = None) -> None:
         if not aac_bytes:
@@ -929,7 +996,7 @@ class DirectStreamRecorder:
     def stop(self) -> Optional[Path]:
         """Stop capturing and remux temp files into the final MP4 (``-c:v copy``)."""
         with self._lock:
-            if not self._active:
+            if not self._active and self._ts_fp is None and self._aud_fp is None and self._tmp_dir is None:
                 return None
             self._active = False
             ts_fp = self._ts_fp
@@ -940,11 +1007,14 @@ class DirectStreamRecorder:
             ffmpeg_exe = self._ffmpeg_exe
             out_path = self._output_path
             tmp_dir = self._tmp_dir
+            self._tmp_dir = None
             ts_path = self._ts_path
             aud_path = self._aud_path
             base_ts = self._base_ts
             v_frames = self._video_frames
             a_frames = self._audio_frames
+            write_err = self._write_error
+            self._write_error = ""
 
         for fp in (ts_fp, aud_fp):
             if fp is not None:
@@ -955,6 +1025,10 @@ class DirectStreamRecorder:
                     pass
 
         try:
+            if write_err:
+                self._last_error = write_err
+                return None
+
             if v_frames == 0 or ts_path is None or out_path is None or ffmpeg_exe is None:
                 self._last_error = "No video frames were captured during recording."
                 return None
@@ -968,7 +1042,12 @@ class DirectStreamRecorder:
                         mka_path = cand_mka
 
             ok, msg = _remux_ts_and_mka_to_mp4(
-                ffmpeg_exe, ts_path, mka_path, out_path, timeout_sec=180.0
+                ffmpeg_exe,
+                ts_path,
+                mka_path,
+                out_path,
+                timeout_sec=180.0,
+                proc_holder=self._ffmpeg_procs,
             )
             if ok:
                 self._last_error = ""

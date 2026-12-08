@@ -385,27 +385,44 @@ def collect_diagnostics(include_profile: bool = True) -> NetworkDiagnostics:
     )
 
 
-def _build_doctor_ps_script(exe_str: str) -> str:
+def _build_doctor_ps_script(
+    exe_str: str,
+    active_aliases: Optional[list[str]] = None,
+) -> str:
     """Build elevated PowerShell repair script using Base64 inputs and Private,Domain firewall profiles."""
     ps_lines = [
         "$ErrorActionPreference = 'Continue'",
         "$hadError = $false",
-        "$wifiProfs = Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -match 'Wi-?Fi|Wireless|WLAN' }",
-        "foreach ($p in $wifiProfs) {",
-        "  if ($p.NetworkCategory -eq 'Public') {",
-        "    Set-NetConnectionProfile -InterfaceIndex $p.InterfaceIndex -NetworkCategory Private -ErrorAction SilentlyContinue",
-        "  }",
-        "}",
-        "$usbAds = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceDescription -match 'Apple Mobile Device Ethernet' })",
-        "$usbIpAds = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like '172.20.10.*' } | ForEach-Object { Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue })",
-        "$allUsb = @($usbAds + $usbIpAds) | Where-Object { $_ } | Sort-Object -Property ifIndex -Unique",
-        "foreach ($ad in $allUsb) {",
-        "  Set-NetConnectionProfile -InterfaceIndex $ad.ifIndex -NetworkCategory Private -ErrorAction SilentlyContinue",
-        "  Set-NetIPInterface -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -AutomaticMetric Disabled -InterfaceMetric 500 -ErrorAction SilentlyContinue",
-        "  Set-NetIPInterface -InterfaceIndex $ad.ifIndex -AddressFamily IPv6 -AutomaticMetric Disabled -InterfaceMetric 500 -ErrorAction SilentlyContinue",
-        "}",
-        "Remove-NetFirewallRule -DisplayName 'UxPlay AirPlay Receiver*' -ErrorAction SilentlyContinue",
+        "$activeIfIndexes = New-Object System.Collections.Generic.HashSet[int]",
+        "$physAds = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and ($_.MediaType -eq 'Native 802.11' -or $_.PhysicalMediaType -match '802\\.11|802\\.3') })",
+        "foreach ($ad in $physAds) { [void]$activeIfIndexes.Add([int]$ad.ifIndex) }",
     ]
+    for idx, alias in enumerate(active_aliases or []):
+        clean_alias = (alias or "").strip()
+        if clean_alias:
+            ps_lines.append(f"$alias_{idx} = {_ps_b64_expr(clean_alias)}")
+            ps_lines.append(
+                f"foreach ($p in @(Get-NetConnectionProfile -InterfaceAlias $alias_{idx} -ErrorAction SilentlyContinue)) {{ [void]$activeIfIndexes.Add([int]$p.InterfaceIndex) }}"
+            )
+    ps_lines.extend(
+        [
+            "$lanProfs = Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $activeIfIndexes.Contains([int]$_.InterfaceIndex) -or $_.InterfaceAlias -match 'Wi-?Fi|Wireless|WLAN|Sans fil' }",
+            "foreach ($p in $lanProfs) {",
+            "  if ($p.NetworkCategory -eq 'Public') {",
+            "    Set-NetConnectionProfile -InterfaceIndex $p.InterfaceIndex -NetworkCategory Private -ErrorAction SilentlyContinue",
+            "  }",
+            "}",
+            "$usbAds = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceDescription -match 'Apple Mobile Device Ethernet' })",
+            "$usbIpAds = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like '172.20.10.*' } | ForEach-Object { Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue })",
+            "$allUsb = @($usbAds + $usbIpAds) | Where-Object { $_ } | Sort-Object -Property ifIndex -Unique",
+            "foreach ($ad in $allUsb) {",
+            "  Set-NetConnectionProfile -InterfaceIndex $ad.ifIndex -NetworkCategory Private -ErrorAction SilentlyContinue",
+            "  Set-NetIPInterface -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -AutomaticMetric Disabled -InterfaceMetric 500 -ErrorAction SilentlyContinue",
+            "  Set-NetIPInterface -InterfaceIndex $ad.ifIndex -AddressFamily IPv6 -AutomaticMetric Disabled -InterfaceMetric 500 -ErrorAction SilentlyContinue",
+            "}",
+            "Remove-NetFirewallRule -DisplayName 'UxPlay AirPlay Receiver*' -ErrorAction SilentlyContinue",
+        ]
+    )
     if exe_str:
         ps_lines.extend(
             [
@@ -451,9 +468,15 @@ def _build_doctor_ps_script(exe_str: str) -> str:
 
 
 def fix_firewall_and_restart_mdns(uxplay_exe: Optional[Path]) -> tuple[bool, str]:
-    """Set Wi-Fi & Apple USB Ethernet Private, keep PC internet on Wi-Fi, allow firewall rules, restart Bonjour."""
+    """Set active LAN/Wi-Fi & Apple USB Ethernet Private, keep PC internet on LAN/Wi-Fi, allow firewall rules, restart Bonjour."""
     exe_str = str(uxplay_exe) if uxplay_exe and uxplay_exe.exists() else ""
-    script_text = _build_doctor_ps_script(exe_str)
+    snap = _get_adapters_snapshot()
+    aliases = [
+        a
+        for a in (snap.wifi_alias, snap.usb_link.alias if snap.usb_link.connected else "")
+        if a
+    ]
+    script_text = _build_doctor_ps_script(exe_str, active_aliases=aliases)
 
     with tempfile.NamedTemporaryFile(
         mode="w",

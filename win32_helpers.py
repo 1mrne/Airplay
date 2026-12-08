@@ -349,16 +349,23 @@ def is_tcp_port_listening(port: int, pid: Optional[int] = None) -> bool:
     except Exception:
         return False
 
-    # AF_INET=2, AF_INET6=23; TCP_TABLE_OWNER_PID_LISTENER=3
+    # AF_INET=2, AF_INET6=23; TCP_TABLE_OWNER_PID_LISTENER=3; ERROR_INSUFFICIENT_BUFFER=122
     for af, row_cls in ((2, _MIB_TCPROW_OWNER_PID), (23, _MIB_TCP6ROW_OWNER_PID)):
         try:
             size = wintypes.DWORD(0)
             iphlp.GetExtendedTcpTable(None, ctypes.byref(size), False, af, 3, 0)
             if size.value < 4:
                 continue
-            buf = (ctypes.c_ubyte * size.value)()
-            rc = iphlp.GetExtendedTcpTable(buf, ctypes.byref(size), False, af, 3, 0)
-            if rc != 0:
+            buf = None
+            rc = 122
+            for _ in range(3):
+                buf = (ctypes.c_ubyte * size.value)()
+                rc = iphlp.GetExtendedTcpTable(buf, ctypes.byref(size), False, af, 3, 0)
+                if rc == 0:
+                    break
+                if rc != 122 or size.value < 4:
+                    break
+            if rc != 0 or buf is None:
                 continue
             count = struct.unpack_from("<I", buf, 0)[0]
             row_size = ctypes.sizeof(row_cls)
@@ -395,16 +402,23 @@ def get_udp_port_pids(port: int) -> list[int]:
         return []
 
     pids: list[int] = []
-    # AF_INET=2, AF_INET6=23; UDP_TABLE_OWNER_PID=1
+    # AF_INET=2, AF_INET6=23; UDP_TABLE_OWNER_PID=1; ERROR_INSUFFICIENT_BUFFER=122
     for af, row_cls in ((2, _MIB_UDPROW_OWNER_PID), (23, _MIB_UDP6ROW_OWNER_PID)):
         try:
             size = wintypes.DWORD(0)
             iphlp.GetExtendedUdpTable(None, ctypes.byref(size), False, af, 1, 0)
             if size.value < 4:
                 continue
-            buf = (ctypes.c_ubyte * size.value)()
-            rc = iphlp.GetExtendedUdpTable(buf, ctypes.byref(size), False, af, 1, 0)
-            if rc != 0:
+            buf = None
+            rc = 122
+            for _ in range(3):
+                buf = (ctypes.c_ubyte * size.value)()
+                rc = iphlp.GetExtendedUdpTable(buf, ctypes.byref(size), False, af, 1, 0)
+                if rc == 0:
+                    break
+                if rc != 122 or size.value < 4:
+                    break
+            if rc != 0 or buf is None:
                 continue
             count = struct.unpack_from("<I", buf, 0)[0]
             row_size = ctypes.sizeof(row_cls)

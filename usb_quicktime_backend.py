@@ -13,7 +13,7 @@ import time
 from typing import Any, Callable, Optional
 import uuid
 
-from packaging.version import Version
+from packaging.version import InvalidVersion, Version
 from PySide6.QtCore import QThread, Signal
 
 from engine_installer import build_uxplay_env, find_uxplay_executable
@@ -843,8 +843,15 @@ class UsbQuickTimeWorker(QThread):
 
             try:
                 device_name = str(lockdown.all_values.get("DeviceName") or "iPhone")
-                ios_ver = lockdown.product_version or "0.0"
-                if Version(ios_ver) < VIDEO_STREAM_MIN_VERSION:
+                ios_ver = str(lockdown.product_version or "0.0")
+                try:
+                    parsed_ver = Version(ios_ver)
+                except InvalidVersion:
+                    parsed_ver = None
+                    self.log_line.emit(
+                        f"[USB Direct] Unrecognized iOS version string '{ios_ver}' on {device_name} — proceeding..."
+                    )
+                if parsed_ver is not None and parsed_ver < VIDEO_STREAM_MIN_VERSION:
                     msg = (
                         f"Native USB Direct HEVC requires iOS {VIDEO_STREAM_MIN_VERSION}+ "
                         f"(this {device_name} runs iOS {ios_ver}). Use AirPlay USB-C or Auto mode instead."
@@ -854,18 +861,44 @@ class UsbQuickTimeWorker(QThread):
                     self._stop_requested = True
                     return
 
-                if lockdown.has_developer_mode and not await lockdown.get_developer_mode_status():
-                    with contextlib.suppress(Exception):
-                        await AmfiService(lockdown).reveal_developer_mode_option_in_ui()
-                    if last_hint != "devmode":
-                        last_hint = "devmode"
-                        self.status_changed.emit("Enable Developer Mode")
-                        self.log_line.emit(
-                            f"[USB Direct] Developer Mode is OFF on {device_name}. "
-                            "Enable Settings → Privacy & Security → Developer Mode on your iPhone and reboot it."
-                        )
-                    await self._sleep_or_stop(3.0)
-                    continue
+                if lockdown.has_developer_mode:
+                    dev_enabled = await self._await_cancellable(lockdown.get_developer_mode_status())
+                    if not dev_enabled:
+                        with contextlib.suppress(Exception):
+                            await self._await_cancellable(
+                                AmfiService(lockdown).reveal_developer_mode_option_in_ui()
+                            )
+                        if last_hint != "devmode":
+                            last_hint = "devmode"
+                            self.status_changed.emit("Enable Developer Mode")
+                            self.log_line.emit(
+                                f"[USB Direct] Developer Mode is OFF on {device_name}. "
+                                "Enable Settings → Privacy & Security → Developer Mode on your iPhone and reboot it."
+                            )
+                        await self._sleep_or_stop(3.0)
+                        continue
+            except asyncio.CancelledError:
+                return
+            except (UserDeniedPairingError, NotPairedError, PairingError, PasswordRequiredError) as exc:
+                if last_hint != "trust":
+                    last_hint = "trust"
+                    self.status_changed.emit("Unlock iPhone & Trust")
+                    self.log_line.emit(
+                        f"[USB Direct] Unlock your iPhone and tap 'Trust This Computer' ({exc})."
+                    )
+                await self._sleep_or_stop(2.0)
+                continue
+            except DeviceNotFoundError:
+                await self._sleep_or_stop(1.0)
+                continue
+            except Exception as exc:
+                if last_hint != f"ldcheck:{exc}":
+                    last_hint = f"ldcheck:{exc}"
+                    self.log_line.emit(
+                        f"[USB Direct] Device readiness check interrupted ({exc}) — retrying..."
+                    )
+                await self._sleep_or_stop(2.0)
+                continue
             finally:
                 with contextlib.suppress(Exception):
                     await lockdown.close()
@@ -1061,6 +1094,8 @@ class UsbQuickTimeWorker(QThread):
                                 self._direct_recorder.push_video(
                                     au_bytes, reassembler.last_au_is_key, now_mono
                                 )
+                        if self._replay_buffer.consume_pli_request():
+                            await _send_pli("replay-buffer-cap")
                         if not connected_emitted:
                             connected_emitted = True
                             self.status_changed.emit("Connected")

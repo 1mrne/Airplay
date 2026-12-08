@@ -372,20 +372,22 @@ class CaptureManagerTests(unittest.TestCase):
             sess = capture_manager.RecordingSession(cap_dir)
             fake_win = capture_manager.WindowInfo(1, "D3D11", 0, 0, 1280, 720)
             captured_cmds: list[list[str]] = []
+            procs: list[object] = []
 
             class FakeProc:
                 def __init__(self, cmd: list[str]) -> None:
                     captured_cmds.append(cmd)
+                    procs.append(self)
                     self.pid = 99999
-                    self._rc = 1
+                    self.returncode = None
                     self.stdin = None
                     self.stderr = iter(["gdigrab error: simulated failure\n"])
 
                 def poll(self):
-                    return self._rc
+                    return self.returncode
 
                 def wait(self, timeout=None):
-                    return self._rc
+                    return self.returncode
 
             with (
                 patch.object(capture_manager, "find_airplay_window", return_value=fake_win),
@@ -398,7 +400,8 @@ class CaptureManagerTests(unittest.TestCase):
                 self.assertTrue(ok)
                 self.assertIn("+frag_keyframe+empty_moov+default_base_moof", captured_cmds[0])
                 self.assertNotIn("+faststart", captured_cmds[0])
-                # Create a 0-byte stub file and verify stop() cleans it up and returns None
+                # Simulate process dying after startup, create 0-byte stub, verify stop() cleans up
+                procs[0].returncode = 1
                 Path(out_str).write_bytes(b"")
                 res = sess.stop()
                 self.assertIsNone(res)

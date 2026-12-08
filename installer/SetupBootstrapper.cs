@@ -465,7 +465,7 @@ namespace PCAirPlayStudioSetup
                 {
                     SetStatus("Downloading UxPlay + GStreamer runtime...", FgPrimary);
                     AppendLog("[Engine] Checking / downloading UxPlay + GStreamer...");
-                    string pyCode = "from pathlib import Path; from engine_installer import ensure_uxplay_installed; exe = ensure_uxplay_installed(Path('.'), log_cb=print); print('UXPLAY_EXE=' + str(exe or ''))";
+                    string pyCode = "from pathlib import Path; from engine_installer import ensure_uxplay_engine; exe = ensure_uxplay_engine(Path('.'), log_cb=print); print('UXPLAY_EXE=' + str(exe or ''))";
                     int rcUx = RunProcess(venvPython, string.Format("-c \"{0}\"", pyCode), installDir, true);
                     if (rcUx != 0)
                     {
@@ -917,20 +917,46 @@ namespace PCAirPlayStudioSetup
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
                 if (!string.IsNullOrEmpty(workingDir) && Directory.Exists(workingDir))
                 {
                     psi.WorkingDirectory = workingDir;
                 }
 
-                using (var proc = Process.Start(psi))
+                var stdoutBuf = new StringBuilder();
+                using (var proc = new Process())
                 {
-                    if (proc == null)
+                    proc.StartInfo = psi;
+                    proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
                     {
+                        if (e.Data != null)
+                        {
+                            stdoutBuf.AppendLine(e.Data);
+                        }
+                    };
+                    // Drain stderr asynchronously so >4 KB stderr output can never deadlock the pipe.
+                    proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                    {
+                    };
+
+                    proc.Start();
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                    bool exited = proc.WaitForExit(10000);
+                    if (!exited)
+                    {
+                        try
+                        {
+                            proc.Kill();
+                        }
+                        catch
+                        {
+                        }
                         return null;
                     }
-                    string output = proc.StandardOutput.ReadToEnd();
-                    bool exited = proc.WaitForExit(10000);
-                    return (exited && proc.ExitCode == 0) ? output : null;
+                    proc.WaitForExit();
+                    return proc.ExitCode == 0 ? stdoutBuf.ToString() : null;
                 }
             }
             catch

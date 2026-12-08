@@ -116,3 +116,68 @@ def test_build_recording_command_all_tiers() -> None:
 
     cmd_g_x264 = build_recording_command(ff, out, win, 1080, 1920, None, "gdigrab_x264")
     assert "gdigrab" in cmd_g_x264 and "libx264" in cmd_g_x264
+
+
+def test_doctor_script_handles_non_english_aliases_and_ethernet() -> None:
+    from network_doctor import _build_doctor_ps_script
+
+    script = _build_doctor_ps_script(r"C:\app\uxplay.exe", active_aliases=["Carte réseau sans fil"])
+    assert "Native 802.11" in script
+    assert "802\\.3" in script
+    assert "$alias_0" in script
+    assert "Carte réseau sans fil" not in script  # Base64-encoded safely
+
+
+def test_engine_installer_security_and_port_based_usb_ids(tmp_path: Path) -> None:
+    import pytest
+    import engine_installer
+
+    assert engine_installer._is_valid_apple_parent_instance(r"USB\VID_05AC&PID_12A8\6&1234abcd&0&2")
+    assert engine_installer._is_valid_apple_parent_instance(r"USB\VID_05AC&PID_12A8\00008140_00162D31")
+    assert not engine_installer._is_valid_apple_parent_instance(r"USB\VID_05AC&PID_12A8&MI_00\6&1234abcd&0&0000")
+    assert not engine_installer._is_valid_apple_parent_instance(r"USB\VID_05AC&PID_12A8\bad&MI_00")
+
+    with pytest.raises(RuntimeError, match="missing SHA-256"):
+        engine_installer._download_file(
+            "https://github.com/leapbtw/uxplay-windows/releases/download/x/y.zip",
+            tmp_path / "y.zip",
+        )
+
+
+def test_recording_session_retries_video_only_on_audio_failure(tmp_path: Path) -> None:
+    from unittest.mock import patch
+    import capture_manager
+
+    capture_manager._CAPTURE_MODE_CACHE.clear()
+    sess = capture_manager.RecordingSession(tmp_path / "caps")
+    fake_win = capture_manager.WindowInfo(1, "UxPlay", 0, 0, 1280, 720)
+    spawned: list[list[str]] = []
+
+    class FakeProc:
+        def __init__(self, cmd: list[str]) -> None:
+            spawned.append(cmd)
+            self.pid = 42
+            self.stdin = None
+            has_audio = any("audio=" in arg for arg in cmd)
+            self.returncode = 1 if has_audio else None
+            self.stderr = iter(["dshow audio failed\n"] if has_audio else [])
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return 0
+
+    with (
+        patch.object(capture_manager, "find_airplay_window", return_value=fake_win),
+        patch.object(capture_manager, "detect_desktop_audio_device", return_value="Stereo Mix"),
+        patch.object(capture_manager, "detect_ddagrab", return_value=False),
+        patch.object(capture_manager, "detect_nvenc_h264", return_value=True),
+        patch.object(capture_manager.subprocess, "Popen", side_effect=lambda cmd, **_kw: FakeProc(cmd)),
+    ):
+        ok, _ = sess.start(Path("ffmpeg.exe"), 1234)
+        assert ok is True
+        # Should have fallen back to video-only AND still picked h264_nvenc (not demoted to libx264!)
+        assert capture_manager._CAPTURE_MODE_CACHE[str(Path("ffmpeg.exe"))] == "gdigrab_nvenc"
+        assert not any("audio=" in arg for arg in spawned[-1])
+        sess.stop()

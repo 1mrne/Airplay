@@ -31,6 +31,8 @@ INNOUNP_ZIP_URL = (
     "https://raw.githubusercontent.com/jrathlev/InnoUnpacker-Windows-GUI/"
     "07ee3b1a05a26fa27a0efe110fe78dfa72c06c71/innounp-2/bin/innounp-270.zip"
 )
+INNOUNP_ZIP_SHA256 = "d5514cac741f12ca94f642eacd30d514d820dce016e4d016325413df472c34ea"
+UXPLAY_172_INSTALLER_SHA256 = "cb45de36d960b27d60dfe16a2a45489bd287d4335d37967f109d8cc4b5372986"
 _ALLOWED_DOWNLOAD_HOSTS = {
     "github.com",
     "objects.githubusercontent.com",
@@ -237,10 +239,14 @@ def _download_file(
     dest: Path,
     log_cb: Optional[Callable[[str], None]] = None,
     expected_sha256: Optional[str] = None,
+    *,
+    require_sha256: bool = True,
 ) -> None:
     import requests
 
     _validate_download_url(url)
+    if require_sha256 and not (expected_sha256 and expected_sha256.strip()):
+        raise RuntimeError(f"Refusing unverified download (missing SHA-256 digest): {url}")
     if log_cb:
         log_cb(f"Downloading {url} ...")
     with requests.get(url, stream=True, timeout=60) as resp:
@@ -289,7 +295,12 @@ def _extract_172_installer(
         installer_exe = tmp_path / "uxplay-setup.exe"
         extracted_dir = tmp_path / "extracted"
 
-        _download_file(INNOUNP_ZIP_URL, innounp_zip, log_cb)
+        _download_file(
+            INNOUNP_ZIP_URL,
+            innounp_zip,
+            log_cb,
+            expected_sha256=INNOUNP_ZIP_SHA256,
+        )
         innounp_dir.mkdir(parents=True, exist_ok=True)
         _safe_extract_zip(innounp_zip, innounp_dir)
 
@@ -407,7 +418,7 @@ def ensure_uxplay_engine(
                 cli_installer_url,
                 target_dir,
                 log_cb,
-                expected_sha256=cli_installer_digest,
+                expected_sha256=cli_installer_digest or UXPLAY_172_INSTALLER_SHA256,
             )
             if extracted:
                 ok, info = verify_uxplay_binary(extracted)
@@ -418,18 +429,22 @@ def ensure_uxplay_engine(
                     return extracted
 
         if latest_zip_url:
-            with tempfile.TemporaryDirectory(prefix="uxplay_zip_") as tmp:
-                zip_path = Path(tmp) / "uxplay-windows.zip"
-                _download_file(latest_zip_url, zip_path, log_cb, expected_sha256=latest_zip_digest)
-                _safe_extract_zip(zip_path, target_dir)
-            found = find_uxplay_executable(base_dir)
-            if found:
-                ok, info = verify_uxplay_binary(found)
-                if ok:
-                    _write_engine_verified_marker(base_dir, found, info)
-                    if log_cb:
-                        log_cb(f"Engine ready: {info}")
-                    return found
+            if not latest_zip_digest:
+                if log_cb:
+                    log_cb("Skipping uxplay-windows.zip: GitHub release asset missing SHA-256 digest.")
+            else:
+                with tempfile.TemporaryDirectory(prefix="uxplay_zip_") as tmp:
+                    zip_path = Path(tmp) / "uxplay-windows.zip"
+                    _download_file(latest_zip_url, zip_path, log_cb, expected_sha256=latest_zip_digest)
+                    _safe_extract_zip(zip_path, target_dir)
+                found = find_uxplay_executable(base_dir)
+                if found:
+                    ok, info = verify_uxplay_binary(found)
+                    if ok:
+                        _write_engine_verified_marker(base_dir, found, info)
+                        if log_cb:
+                            log_cb(f"Engine ready: {info}")
+                        return found
     except Exception as exc:
         if log_cb:
             log_cb(f"GitHub Releases download failed: {exc}")
@@ -563,8 +578,12 @@ def install_bonjour_if_missing(log_cb: Optional[Callable[[str], None]] = None) -
                 if get_bonjour_service_status() == "Running":
                     return True
                 time.sleep(0.25)
-        except Exception:
-            pass
+        except Exception as exc:
+            if log_cb:
+                log_cb(f"Failed to start '{target_svc}': {exc}")
+        if log_cb:
+            log_cb(f"'{target_svc}' is installed but could not be started; skipping reinstallation.")
+        return False
 
     if log_cb:
         log_cb("Bonjour Service not active. Installing Apple.Bonjour via winget...")
@@ -594,7 +613,7 @@ def install_bonjour_if_missing(log_cb: Optional[Callable[[str], None]] = None) -
     try:
         with tempfile.TemporaryDirectory(prefix="bonjour_") as tmp:
             msi_path = Path(tmp) / "Bonjour64.msi"
-            _download_file(BONJOUR_MSI_FALLBACK_URL, msi_path, log_cb)
+            _download_file(BONJOUR_MSI_FALLBACK_URL, msi_path, log_cb, require_sha256=False)
             sig_ok, sig_info = _verify_authenticode_signature(msi_path, "Apple Inc.")
             if not sig_ok:
                 if log_cb:
@@ -765,9 +784,14 @@ def get_usb_direct_status() -> dict[str, object]:
 
 
 _APPLE_PARENT_INST_RE = re.compile(
-    r"^USB\\VID_05AC&PID_12[0-9A-F]{2}\\[A-Za-z0-9][A-Za-z0-9-]{4,48}$",
+    r"^USB\\VID_05AC&PID_12[0-9A-F]{2}\\[A-Za-z0-9][A-Za-z0-9_&-]{4,64}$",
     re.IGNORECASE,
 )
+
+
+def _is_valid_apple_parent_instance(instance_id: str) -> bool:
+    """Allow stock/port-based Apple USB parent instance IDs while rejecting child MI interfaces."""
+    return bool(_APPLE_PARENT_INST_RE.match(instance_id)) and "&mi_" not in instance_id.lower()
 
 
 class _SP_DEVINFO_DATA(ctypes.Structure):
@@ -881,7 +905,7 @@ def _elevated_remove_libusb0_filter(
         lines.append(msg)
 
     try:
-        if not _APPLE_PARENT_INST_RE.match(instance_id):
+        if not _is_valid_apple_parent_instance(instance_id):
             raise ValueError(f"Refusing non-Apple or child interface instance ID: {instance_id}")
 
         filters = _remove_libusb0_upper_filter_setupapi(instance_id)
@@ -921,9 +945,11 @@ def remove_leftover_libusb0_filter(
     log_dir = get_user_data_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
 
+    attempted = 0
     for inst_id in instances:
-        if not _APPLE_PARENT_INST_RE.match(inst_id):
+        if not _is_valid_apple_parent_instance(inst_id):
             continue
+        attempted += 1
         if log_cb:
             log_cb(f"[USB Direct] Removing leftover libusb0 UpperFilter from {inst_id}...")
         log_path = log_dir / f"libusb0_cleanup_{secrets.token_hex(8)}.log"
@@ -950,6 +976,12 @@ def remove_leftover_libusb0_filter(
                 log_path.unlink(missing_ok=True)
             except Exception:
                 pass
+
+    if attempted == 0:
+        return (
+            False,
+            f"Detected libusb0 filter only on unsupported/child USB instance ID(s): {', '.join(instances)}",
+        )
 
     if has_leftover_libusb0_filter():
         return False, "Cleanup finished, but libusb0 is still present in UpperFilters (a reboot may be needed)."

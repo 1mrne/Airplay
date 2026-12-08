@@ -96,7 +96,7 @@ def test_direct_stream_recorder_lifecycle(tmp_path: Path) -> None:
     rec.push_video(b"\x00\x00\x00\x01\x02\x01P1", False, 5.033)
     rec.push_audio(b"\xCC\xDD", 5.04)
 
-    def _fake_remux(_ff, ts_path, mka_path, out_path, timeout_sec=180.0):
+    def _fake_remux(_ff, ts_path, mka_path, out_path, timeout_sec=180.0, proc_holder=None):
         assert ts_path.exists() and ts_path.stat().st_size % 188 == 0
         assert mka_path is not None and mka_path.read_bytes()[:4] == b"\x1a\x45\xdf\xa3"
         out_path.write_bytes(b"ftypmp42")
@@ -109,4 +109,34 @@ def test_direct_stream_recorder_lifecycle(tmp_path: Path) -> None:
     assert out is not None and out.exists()
     assert not rec.is_recording
     assert rec.last_error == ""
+    assert tmp_dir_ref is not None and not tmp_dir_ref.exists()
+
+
+def test_replay_buffer_resets_giant_single_gop_and_requests_pli() -> None:
+    buf = CompressedReplayBuffer(max_duration_sec=25.0)
+    buf._max_bytes = 2000
+    buf.push_video(b"\x00\x00\x00\x01\x26\x01" + b"K" * 500, True, 1.0)
+    buf.push_video(b"\x00\x00\x00\x01\x02\x01" + b"P" * 1000, False, 1.1)
+    assert buf.has_video and not buf.consume_pli_request()
+    # Pushing past max_bytes without a second IDR must reset buffer and flag PLI
+    buf.push_video(b"\x00\x00\x00\x01\x02\x01" + b"P" * 1000, False, 1.2)
+    assert not buf.has_video
+    assert buf.consume_pli_request() is True
+    assert buf.consume_pli_request() is False
+
+
+def test_direct_stream_recorder_preserves_disk_error_and_cleans_up(tmp_path: Path) -> None:
+    rec = DirectStreamRecorder()
+    ok, _ = rec.start(tmp_path / "captures", tmp_path / "ffmpeg.exe")
+    assert ok
+    tmp_dir_ref = rec._tmp_dir
+
+    with patch.object(rec._ts_writer, "write_frame", side_effect=OSError("disk full")):
+        rec.push_video(b"\x00\x00\x00\x01\x26\x01IDR", True, 1.0)
+
+    assert not rec.is_recording
+    assert "disk full" in rec.last_error
+    out = rec.stop()
+    assert out is None
+    assert "disk full" in rec.last_error
     assert tmp_dir_ref is not None and not tmp_dir_ref.exists()

@@ -826,6 +826,11 @@ class RecordStopWorker(QThread):
         super().__init__(parent)
         self._recorder = recorder
 
+    def cancel_remux(self) -> None:
+        cancel_fn = getattr(self._recorder, "cancel_remux", None)
+        if callable(cancel_fn):
+            cancel_fn()
+
     def run(self) -> None:
         out_path = self._recorder.stop()
         err = self._recorder.last_error if out_path is None else ""
@@ -850,6 +855,13 @@ class SaveReplayWorker(QThread):
         self._video_frames = video_frames
         self._audio_frames = audio_frames
         self._out_path = out_path
+        self._proc_holder: list[Any] = []
+
+    def cancel_remux(self) -> None:
+        from uxplay_backend import terminate_process_tree
+
+        for proc in list(self._proc_holder):
+            terminate_process_tree(proc)
 
     def run(self) -> None:
         from stream_muxer import mux_replay_to_mp4
@@ -859,6 +871,7 @@ class SaveReplayWorker(QThread):
             self._video_frames,
             self._audio_frames,
             self._out_path,
+            proc_holder=self._proc_holder,
         )
         self.finished_replay.emit(ok, str(self._out_path) if ok else msg)
 
@@ -2594,8 +2607,22 @@ class AirPlayReceiverWindow(QMainWindow):
 
             usb_trusted_ids = [d["id"] for d in trusted_entries if not is_mac_device_id(d["id"])]
             if restrict and not usb_trusted_ids:
+                ans = QMessageBox.question(
+                    self,
+                    "No Trusted USB iPhones Saved",
+                    "'Only Allow Trusted iPhones' is enabled, but no USB UDIDs are saved in your Trusted List yet "
+                    "(AirPlay MAC addresses do not apply to Silent USB Direct).\n\n"
+                    "Allow an untrusted iPhone to connect ONCE so you can click 'Trust Current iPhone'?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                if ans != QMessageBox.StandardButton.Yes:
+                    self._append_log(
+                        "[Whitelist] Start cancelled — no trusted USB UDIDs saved for Silent USB Direct."
+                    )
+                    return
                 self._append_log(
-                    "[Whitelist] No trusted USB UDIDs saved yet — allowing connection so you can click 'Trust Current iPhone'."
+                    "[Whitelist] User confirmed one-time open start so current USB iPhone can be trusted."
                 )
 
             from usb_quicktime_backend import UsbQuickTimeConfig, UsbQuickTimeWorker
@@ -2657,8 +2684,22 @@ class AirPlayReceiverWindow(QMainWindow):
 
         airplay_trusted_ids = [d["id"] for d in trusted_entries if is_mac_device_id(d["id"])]
         if restrict and not airplay_trusted_ids:
+            ans = QMessageBox.question(
+                self,
+                "No Trusted AirPlay iPhones Saved",
+                "'Only Allow Trusted iPhones' is enabled, but no AirPlay MAC device IDs are saved in your Trusted List yet "
+                "(USB UDIDs do not apply to AirPlay mode).\n\n"
+                "Allow an untrusted iPhone to connect ONCE so you can click 'Trust Current iPhone'?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                self._append_log(
+                    "[Whitelist] Start cancelled — no trusted AirPlay device IDs saved."
+                )
+                return
             self._append_log(
-                "[Whitelist] No trusted AirPlay device IDs saved yet — allowing connection so you can click 'Trust Current iPhone'."
+                "[Whitelist] User confirmed one-time open start so current AirPlay iPhone can be trusted."
             )
 
         receiver_name = self.name_input.text().strip() or "PC AirPlay Studio"
@@ -3175,6 +3216,11 @@ class AirPlayReceiverWindow(QMainWindow):
         self.home_health_lbl.setText("Recording stopped unexpectedly")
 
     def _stop_recording(self, sync: bool = False) -> None:
+        if not sync and self._record_stop_worker and self._record_stop_worker.isRunning():
+            return
+        if sync and self._record_stop_worker and self._record_stop_worker.isRunning():
+            self._record_stop_worker.wait(10000)
+
         self._record_timer.stop()
         self._recording_ui_active = False
         rec = self._active_recorder
@@ -3189,8 +3235,6 @@ class AirPlayReceiverWindow(QMainWindow):
             self._report_recording_result(out_path, err)
             return
 
-        if self._record_stop_worker and self._record_stop_worker.isRunning():
-            return
         self.record_timer_lbl.setVisible(False)
         self.capture_hint_lbl.setVisible(True)
         self.record_btn.setEnabled(False)
@@ -3272,6 +3316,21 @@ class AirPlayReceiverWindow(QMainWindow):
                 self._usb_snap_worker.cancel_process()
         except RuntimeError:
             pass
+        # Give MP4 finalization workers extra time to finish remuxing cleanly without corruption.
+        for remux_aux in (self._record_stop_worker, self._replay_worker):
+            if remux_aux is None:
+                continue
+            try:
+                remux_aux.blockSignals(True)
+                remux_aux.requestInterruption()
+                if remux_aux.isRunning() and not remux_aux.wait(10000):
+                    cancel_fn = getattr(remux_aux, "cancel_remux", None)
+                    if callable(cancel_fn):
+                        cancel_fn()
+                    if not remux_aux.wait(1500):
+                        self._has_hanging_aux = True
+            except RuntimeError:
+                pass
         for aux in (
             self._bootstrap_worker,
             self._diag_worker,
@@ -3280,8 +3339,6 @@ class AirPlayReceiverWindow(QMainWindow):
             self._usb_action_worker,
             self._usb_snap_worker,
             self._usb_link_poll_worker,
-            self._record_stop_worker,
-            self._replay_worker,
             self._stream_shot_worker,
         ):
             if aux is None:
@@ -3363,7 +3420,7 @@ def main() -> int:
     CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
     app = QApplication(sys.argv)
     app.setApplicationName("PC AirPlay Studio")
-    app.setQuitOnLastWindowClosed(True)
+    app.setQuitOnLastWindowClosed(False)
 
     smoke_test = "--smoke-test" in sys.argv
     mutex_box: list[int] = [0]

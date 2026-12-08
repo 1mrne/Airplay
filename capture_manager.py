@@ -420,6 +420,7 @@ class RecordingSession:
         self._process: Optional[subprocess.Popen] = None
         self.output_path: Optional[Path] = None
         self._stderr_tail: deque[str] = deque(maxlen=25)
+        self._stderr_lock = threading.Lock()
         self._stderr_thread: Optional[threading.Thread] = None
 
     @property
@@ -428,14 +429,16 @@ class RecordingSession:
 
     @property
     def last_error(self) -> str:
-        return "\n".join(self._stderr_tail).strip()
+        with self._stderr_lock:
+            return "\n".join(self._stderr_tail).strip()
 
     def _drain_stderr(self, pipe) -> None:
         try:
             for raw_line in pipe:
                 line = raw_line.rstrip("\r\n")
                 if line:
-                    self._stderr_tail.append(line)
+                    with self._stderr_lock:
+                        self._stderr_tail.append(line)
         except Exception:
             pass
         finally:
@@ -467,7 +470,8 @@ class RecordingSession:
 
         self.captures_dir.mkdir(parents=True, exist_ok=True)
         self.output_path = self.captures_dir / f"record_{_timestamp_ms()}.mp4"
-        self._stderr_tail.clear()
+        with self._stderr_lock:
+            self._stderr_tail.clear()
 
         audio_dev = detect_desktop_audio_device(ffmpeg_exe)
 
@@ -502,7 +506,8 @@ class RecordingSession:
             tiers.insert(0, cached_mode)
 
         def _spawn(full_cmd: list[str]) -> subprocess.Popen:
-            self._stderr_tail.clear()
+            with self._stderr_lock:
+                self._stderr_tail.clear()
             proc = subprocess.Popen(
                 full_cmd,
                 stdin=subprocess.PIPE,
@@ -524,8 +529,7 @@ class RecordingSession:
                 self._stderr_thread.start()
             return proc
 
-        try:
-            active_mode = tiers[-1]
+        def _try_tiers(cur_audio_dev: Optional[str]) -> Optional[str]:
             for idx, mode in enumerate(tiers):
                 full_cmd = build_recording_command(
                     ffmpeg_exe=ffmpeg_exe,
@@ -533,33 +537,49 @@ class RecordingSession:
                     win=win,
                     width=width,
                     height=height,
-                    audio_dev=audio_dev,
+                    audio_dev=cur_audio_dev,
                     mode=mode,
                     dda_offset=dda_offset,
                 )
                 proc = _spawn(full_cmd)
-                if idx < len(tiers) - 1:
-                    for _ in range(7):
-                        if proc.poll() is not None:
-                            break
-                        time.sleep(0.05)
-                    if proc.poll() is not None and proc.returncode != 0:
-                        if self._stderr_thread and self._stderr_thread.is_alive():
-                            self._stderr_thread.join(timeout=0.5)
-                        self._stderr_thread = None
-                        self._process = None
-                        if self.output_path is not None:
-                            try:
-                                self.output_path.unlink(missing_ok=True)
-                            except OSError:
-                                pass
-                        if log_cb:
-                            log_cb(
-                                f"[Record] {_RECORD_MODE_LABELS.get(mode, mode)} failed at startup — trying fallback..."
-                            )
-                        continue
-                active_mode = mode
-                break
+                # Verify startup liveness on ALL tiers so immediate failures never cache or report false success.
+                for _ in range(7):
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                if proc.poll() is not None and proc.returncode != 0:
+                    if self._stderr_thread and self._stderr_thread.is_alive():
+                        self._stderr_thread.join(timeout=0.5)
+                    self._stderr_thread = None
+                    self._process = None
+                    if self.output_path is not None:
+                        try:
+                            self.output_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    if log_cb and idx < len(tiers) - 1:
+                        log_cb(
+                            f"[Record] {_RECORD_MODE_LABELS.get(mode, mode)} failed at startup — trying fallback..."
+                        )
+                    continue
+                return mode
+            return None
+
+        try:
+            active_mode = _try_tiers(audio_dev)
+            if active_mode is None and audio_dev is not None:
+                # A broken/unplugged DirectShow audio device fails every tier; invalidate cache and retry video-only.
+                _AUDIO_DEVICE_CACHE.pop(str(ffmpeg_exe.resolve()), None)
+                if log_cb:
+                    log_cb(
+                        f"[Record] DirectShow audio device '{audio_dev}' failed — retrying video-only..."
+                    )
+                audio_dev = None
+                active_mode = _try_tiers(None)
+
+            if active_mode is None:
+                err_detail = self.last_error or "ffmpeg exited immediately"
+                return False, f"Failed to start recording: {err_detail}"
 
             _CAPTURE_MODE_CACHE[cache_key] = active_mode
             if log_cb:
