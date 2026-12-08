@@ -1,0 +1,10 @@
+*.pem
+config.json
+captures/
+logs/
+bin/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.pytest_cache/
