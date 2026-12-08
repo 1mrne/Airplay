@@ -16,24 +16,39 @@ def _rtp_hevc_packet(seq: int, rtp_ts: int, nal: bytes, marker: bool = False) ->
     return hdr + nal
 
 
-def test_uxplay_config_uses_wasapi2sink_without_legacy_property() -> None:
+def test_uxplay_config_uses_wasapi2sink_only_when_plugin_present(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    fake_exe = bin_dir / "uxplay.exe"
+    fake_exe.write_bytes(b"")
+
     cfg = UxPlayConfig(
-        exe_path=Path("uxplay.exe"),
+        exe_path=fake_exe,
         low_latency_audio=True,
         audio_only=False,
         h265=True,
         restrict_devices=True,
         allowed_device_ids=["AA:BB:CC:DD:EE:FF"],
     )
-    cmd = cfg.build_command(use_avdec=False, use_standard_audio=False)
-    as_idx = cmd.index("-as")
-    sink_str = cmd[as_idx + 1]
-    assert "wasapi2sink" in sink_str
-    assert "low-latency=true" in sink_str
-    assert "use-audioclient3" not in sink_str
-    assert "-h265" in cmd
-    assert "-restrict" in cmd
-    assert "AA:BB:CC:DD:EE:FF" in cmd
+
+    # Without gstwasapi2.dll bundled, must use wasapisink low-latency (avoiding crash loop)
+    cmd_no_w2 = cfg.build_command(use_avdec=False, use_standard_audio=False)
+    sink_no_w2 = cmd_no_w2[cmd_no_w2.index("-as") + 1]
+    assert sink_no_w2.startswith("wasapisink")
+    assert "low-latency=true" in sink_no_w2
+    assert "-h265" in cmd_no_w2
+    assert "-restrict" in cmd_no_w2
+    assert "AA:BB:CC:DD:EE:FF" in cmd_no_w2
+
+    # When gstwasapi2.dll IS present, must use wasapi2sink low-latency without legacy property
+    gst_dir = tmp_path / "lib" / "gstreamer-1.0"
+    gst_dir.mkdir(parents=True)
+    (gst_dir / "gstwasapi2.dll").write_bytes(b"")
+    cmd_w2 = cfg.build_command(use_avdec=False, use_standard_audio=False)
+    sink_w2 = cmd_w2[cmd_w2.index("-as") + 1]
+    assert "wasapi2sink" in sink_w2
+    assert "low-latency=true" in sink_w2
+    assert "use-audioclient3" not in sink_w2
 
     cmd_std = cfg.build_command(use_avdec=False, use_standard_audio=True)
     assert cmd_std[cmd_std.index("-as") + 1] == "wasapisink"

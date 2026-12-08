@@ -29,8 +29,30 @@ TRANSPORT_MODES: dict[str, str] = {
     "wifi": "Wi-Fi Wireless Only",
 }
 
-_WASAPI_ULTRA_LOW = "wasapi2sink low-latency=true"
+_WASAPI2_ULTRA_LOW = "wasapi2sink low-latency=true"
+_WASAPI_ULTRA_LOW = (
+    "wasapisink low-latency=true use-audioclient3=true "
+    "buffer-time=20000 latency-time=5000"
+)
 _WASAPI_STANDARD = "wasapisink"
+_WASAPI2_FAILED_EXES: set[str] = set()
+
+
+def _has_wasapi2_plugin(exe_path: Path) -> bool:
+    """Return True if UxPlay's GStreamer bundle includes the wasapi2 plugin DLL."""
+    if str(exe_path) in _WASAPI2_FAILED_EXES:
+        return False
+    plugin_dirs = (
+        exe_path.parent.parent / "lib" / "gstreamer-1.0",
+        exe_path.parent / "lib" / "gstreamer-1.0",
+    )
+    for pdir in plugin_dirs:
+        if not pdir.is_dir():
+            continue
+        for dll_name in ("gstwasapi2.dll", "libgstwasapi2.dll"):
+            if (pdir / dll_name).is_file():
+                return True
+    return False
 
 RESOLUTION_PROFILES: dict[str, tuple[str, str, bool]] = {
     "4k_supersampled": ("4K Retina Supersampled (3840x2160@60 — Sharpest)", "3840x2160@60", True),
@@ -143,11 +165,14 @@ class UxPlayConfig:
         _, res_str, requires_h265 = RESOLUTION_PROFILES.get(
             self.resolution_key, RESOLUTION_PROFILES["1080p_native"]
         )
-        audiosink = (
-            _WASAPI_ULTRA_LOW
-            if (self.low_latency_audio and not use_standard_audio)
-            else _WASAPI_STANDARD
-        )
+        if self.low_latency_audio and not use_standard_audio:
+            audiosink = (
+                _WASAPI2_ULTRA_LOW
+                if _has_wasapi2_plugin(self.exe_path)
+                else _WASAPI_ULTRA_LOW
+            )
+        else:
+            audiosink = _WASAPI_STANDARD
         cmd = [
             str(self.exe_path),
             "-n",
@@ -413,7 +438,17 @@ class UxPlayWorker(QThread):
             cmd = self.config.build_command(
                 use_avdec=use_avdec, use_standard_audio=use_standard_audio
             )
-            audio_tag = "WASAPI2 Low-Latency" if not use_standard_audio else "WASAPI Standard"
+            used_wasapi2 = (
+                not use_standard_audio
+                and self.config.low_latency_audio
+                and _has_wasapi2_plugin(self.config.exe_path)
+            )
+            if use_standard_audio:
+                audio_tag = "WASAPI Standard"
+            elif used_wasapi2:
+                audio_tag = "WASAPI2 Low-Latency"
+            else:
+                audio_tag = "WASAPI Low-Latency"
             if self.config.audio_only:
                 mode_label = f"ALAC Audio-Only · {audio_tag}"
             elif use_avdec:
@@ -492,8 +527,10 @@ class UxPlayWorker(QThread):
                     probe_thread.join(timeout=1.0)
 
                 if audio_ll_failed and not tried_audio_fallback and not self._stop_requested:
+                    if used_wasapi2:
+                        _WASAPI2_FAILED_EXES.add(str(self.config.exe_path))
                     self.log_line.emit(
-                        "[UxPlay] Audio device rejected WASAPI IAudioClient3 low-latency — retrying with standard wasapisink..."
+                        "[UxPlay] Audio device rejected WASAPI low-latency — retrying with standard wasapisink..."
                     )
                     with self._proc_lock:
                         cur = self._process
@@ -530,6 +567,8 @@ class UxPlayWorker(QThread):
                     and rc != 0
                     and elapsed < 8.0
                 ):
+                    if used_wasapi2:
+                        _WASAPI2_FAILED_EXES.add(str(self.config.exe_path))
                     self.log_line.emit(
                         f"[UxPlay] Engine exited early (code {rc}) with WASAPI Low-Latency — retrying with standard wasapisink..."
                     )
