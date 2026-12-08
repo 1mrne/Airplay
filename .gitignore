@@ -7,4 +7,5 @@ bin/
 __pycache__/
 *.pyc
 .pytest_cache/
-.pytest_cache/
+dist/
+build/
