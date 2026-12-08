@@ -108,6 +108,7 @@ namespace PCAirPlayStudioSetup
             Controls.Add(titleLbl);
 
             var subLbl = new Label();
+            subLbl.UseMnemonic = false;
             subLbl.Text = "One-click installer & updater (downloads app, Python 3.12, UxPlay, GStreamer, FFmpeg)";
             subLbl.Font = new Font("Segoe UI", 9f);
             subLbl.ForeColor = FgMuted;
@@ -248,6 +249,7 @@ namespace PCAirPlayStudioSetup
         private CheckBox AddCheck(Panel parent, string text, int y, bool isChecked)
         {
             var cb = new CheckBox();
+            cb.UseMnemonic = false;
             cb.Text = text;
             cb.Checked = isChecked;
             cb.ForeColor = FgPrimary;
