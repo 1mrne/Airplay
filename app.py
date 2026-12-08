@@ -2810,7 +2810,16 @@ class AirPlayReceiverWindow(QMainWindow):
                 self._active_ip = fallback_ip
 
         if not ips:
-            self.diag_mdns_live_val.setText("Waiting for USB-C")
+            if self._active_transport == "usb":
+                self.diag_mdns_live_val.setText("Waiting for USB-C")
+            else:
+                self.diag_mdns_live_val.setText("No Wi-Fi / LAN")
+                self.home_health_lbl.setText(
+                    "PC Wi-Fi / Ethernet is disconnected — connect PC to Wi-Fi (same router as iPhone) or use Silent USB Direct"
+                )
+                self._append_log(
+                    "[Discovery] No active Wi-Fi or Ethernet IPv4 detected — connect your PC to Wi-Fi (same network as your iPhone) or use Silent USB Direct."
+                )
             self.diag_mdns_live_val.setStyleSheet("color: #E5A93B; font-weight: 500;")
             self._on_ble_beacon_status("Off")
             return
