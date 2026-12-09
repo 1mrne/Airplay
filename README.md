@@ -65,6 +65,7 @@ Run the test suite:
 | `Ctrl+Shift+R` | Save Replay (last 20s, Silent USB Direct) |
 | `Ctrl+O` | Open Captures Folder |
 | `Ctrl+B` | Boost mDNS Discovery (AirPlay modes) |
+| `F11` | Toggle Fullscreen on the mirrored iPhone window (`Esc` to exit) |
 
 ---
 

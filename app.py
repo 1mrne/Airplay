@@ -54,7 +54,21 @@ from uxplay_backend import (
     RESOLUTION_PROFILES,
     TRANSPORT_MODES,
 )
-from win32_helpers import get_user32, get_user_data_dir, set_owner_only_acl
+from win32_helpers import (
+    EVENT_SYSTEM_FOREGROUND,
+    GA_ROOT,
+    MOD_NOREPEAT,
+    VK_ESCAPE,
+    VK_F11,
+    WINEVENT_OUTOFCONTEXT,
+    WINEVENTPROC,
+    WM_HOTKEY,
+    WindowFullscreenManager,
+    get_user32,
+    get_user_data_dir,
+    is_mirrored_video_hwnd,
+    set_owner_only_acl,
+)
 
 if TYPE_CHECKING:
     from capture_manager import RecordingSession
@@ -69,6 +83,8 @@ KEY_PATH = DATA_DIR / "uxplay.pem"
 COVER_ART_PATH = CAPTURES_DIR / "current_cover.jpg"
 METADATA_PATH = CAPTURES_DIR / "current_track.txt"
 IPC_SERVER_NAME = "PCAirPlayStudio_IPC"
+_HOTKEY_ID_F11 = 0x5011
+_HOTKEY_ID_ESC = 0x5012
 
 
 def is_mac_device_id(dev_id: str) -> bool:
@@ -961,6 +977,11 @@ class AirPlayReceiverWindow(QMainWindow):
         self._last_seen_device: Optional[tuple[str, str]] = None
         self._last_cover_mtime: Optional[float] = None
         self._last_meta_mtime: Optional[float] = None
+        self._fullscreen_mgr = WindowFullscreenManager()
+        self._fg_hook: Optional[int] = None
+        self._fg_hook_cb: Optional[Any] = None
+        self._f11_hotkey_registered = False
+        self._esc_hotkey_registered = False
 
         self._mdns_status_sig.connect(self._on_mdns_booster_status)
         self._ble_status_sig.connect(self._on_ble_beacon_status)
@@ -1017,6 +1038,7 @@ class AirPlayReceiverWindow(QMainWindow):
 
         if self._enable_ipc:
             self._start_ipc_server()
+            self._install_foreground_hook()
 
         transport = str(self.transport_combo.currentData() or "auto")
         if transport in ("usb_direct", "auto", "usb") and not self._usb_poll_timer.isActive():
@@ -1307,7 +1329,7 @@ class AirPlayReceiverWindow(QMainWindow):
         cap_hdr = QHBoxLayout()
         cap_title = QLabel("Capture")
         cap_title.setProperty("class", "SectionTitle")
-        self.capture_hint_lbl = QLabel("Ctrl+S · Ctrl+Shift+S · Ctrl+R · Ctrl+Shift+R")
+        self.capture_hint_lbl = QLabel("F11 · Ctrl+S · Ctrl+Shift+S · Ctrl+R · Ctrl+Shift+R")
         self.capture_hint_lbl.setStyleSheet(
             'font-family: "Cascadia Mono", "Consolas", monospace; font-size: 11px; color: #85858B;'
         )
@@ -1353,6 +1375,12 @@ class AirPlayReceiverWindow(QMainWindow):
 
         cap_btns_row2 = QHBoxLayout()
         cap_btns_row2.setSpacing(8)
+        self.fullscreen_btn = QPushButton("Fullscreen (F11)")
+        self.fullscreen_btn.setToolTip(
+            "Toggle borderless fullscreen on the mirrored iPhone window (F11, Esc to exit)"
+        )
+        self.fullscreen_btn.clicked.connect(self._toggle_mirror_fullscreen)
+
         self.usb_snap_btn = QPushButton("USB Snapshot")
         self.usb_snap_btn.setToolTip(
             "Grab a raw PNG directly from your plugged-in iPhone over USB without starting screen mirroring (Ctrl+Shift+S)"
@@ -1364,6 +1392,7 @@ class AirPlayReceiverWindow(QMainWindow):
         self.open_captures_btn.setToolTip("Open the captures folder (Ctrl+O)")
         self.open_captures_btn.clicked.connect(self._open_captures_folder)
 
+        cap_btns_row2.addWidget(self.fullscreen_btn, 1)
         cap_btns_row2.addWidget(self.usb_snap_btn, 1)
         cap_btns_row2.addWidget(self.open_captures_btn)
         cap_layout.addLayout(cap_btns_row2)
@@ -1686,6 +1715,7 @@ class AirPlayReceiverWindow(QMainWindow):
         shortcuts = [
             ("Ctrl+Return", self._toggle_server),
             ("Ctrl+Enter", self._toggle_server),
+            ("F11", self._toggle_mirror_fullscreen),
             ("Ctrl+S", self._take_screenshot),
             ("Ctrl+Shift+S", self._take_usb_silent_snapshot),
             ("Ctrl+R", self._toggle_recording),
@@ -2044,6 +2074,8 @@ class AirPlayReceiverWindow(QMainWindow):
         self.h265_checkbox.setEnabled(not running and not airplay_audio_only)
         self.srgb_checkbox.setEnabled(not running and not airplay_audio_only)
         self.screenshot_btn.setEnabled(not airplay_audio_only)
+        if hasattr(self, "fullscreen_btn"):
+            self.fullscreen_btn.setEnabled(not airplay_audio_only)
         stop_busy = bool(self._record_stop_worker and self._record_stop_worker.isRunning())
         self.record_btn.setEnabled(
             (not airplay_audio_only or self._is_recording() or self._recording_ui_active)
@@ -2858,6 +2890,9 @@ class AirPlayReceiverWindow(QMainWindow):
                 self._append_log(f"{tag} Worker is still shutting down in background...")
                 self._worker.blockSignals(True)
         self._current_pid = None
+        self._fullscreen_mgr.clear()
+        self._unregister_video_hotkeys()
+        self._update_fullscreen_btn_ui()
         self._live_fps = None
         self._active_ips = []
         self._active_airplay_port = 0
@@ -2870,6 +2905,7 @@ class AirPlayReceiverWindow(QMainWindow):
         if not self._is_current_worker_sender():
             return
         self._current_pid = pid
+        self._sync_video_hotkeys()
 
     def _on_worker_status(self, state: str) -> None:
         if not self._is_current_worker_sender():
@@ -2906,6 +2942,8 @@ class AirPlayReceiverWindow(QMainWindow):
             self._live_fps = None
             self._apply_status_pill("Offline")
         self._update_replay_btn_state()
+        self._sync_video_hotkeys()
+        self._update_fullscreen_btn_ui()
 
     def _on_fps_updated(self, fps: float) -> None:
         if not self._is_current_worker_sender():
@@ -2940,12 +2978,185 @@ class AirPlayReceiverWindow(QMainWindow):
         self.diag_mdns_live_val.setStyleSheet("color: #85858B; font-weight: 500;")
         self._on_ble_beacon_status("Off")
         self._current_pid = None
+        self._fullscreen_mgr.clear()
+        self._unregister_video_hotkeys()
+        self._update_fullscreen_btn_ui()
         self._live_fps = None
         self._active_ips = []
         self._active_airplay_port = 0
         self._set_controls_locked(False)
         self._apply_status_pill("Offline")
         self._sync_transport_ui()
+
+    # ── Mirrored Video Fullscreen (F11 / Esc) ─────────────────────────────────
+
+    def _install_foreground_hook(self) -> None:
+        """Listen for foreground focus changes so F11/Esc only bind when the mirrored video is active."""
+        if self._fg_hook is not None:
+            return
+        try:
+            user32 = get_user32()
+
+            def _on_fg_event(
+                _hook: int,
+                _event: int,
+                hwnd: int,
+                _id_object: int,
+                _id_child: int,
+                _thread: int,
+                _time: int,
+            ) -> None:
+                if self._shutting_down:
+                    return
+                try:
+                    self._sync_video_hotkeys(int(hwnd or 0))
+                except Exception:
+                    pass
+
+            cb = WINEVENTPROC(_on_fg_event)
+            hook = user32.SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                cb,
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+            if hook:
+                self._fg_hook_cb = cb
+                self._fg_hook = int(hook)
+                self._sync_video_hotkeys()
+        except Exception:
+            self._fg_hook = None
+            self._fg_hook_cb = None
+
+    def _uninstall_foreground_hook(self) -> None:
+        self._unregister_video_hotkeys()
+        hook = self._fg_hook
+        self._fg_hook = None
+        if hook:
+            try:
+                get_user32().UnhookWinEvent(wintypes.HANDLE(hook))
+            except Exception:
+                pass
+        self._fg_hook_cb = None
+
+    def _unregister_video_hotkeys(self) -> None:
+        if not self._f11_hotkey_registered and not self._esc_hotkey_registered:
+            return
+        try:
+            user32 = get_user32()
+            wh = wintypes.HWND(int(self.winId()))
+            if self._f11_hotkey_registered:
+                user32.UnregisterHotKey(wh, _HOTKEY_ID_F11)
+            if self._esc_hotkey_registered:
+                user32.UnregisterHotKey(wh, _HOTKEY_ID_ESC)
+        except Exception:
+            pass
+        self._f11_hotkey_registered = False
+        self._esc_hotkey_registered = False
+
+    def _sync_video_hotkeys(self, fg_hwnd: Optional[int] = None) -> None:
+        """Bind F11 (and Esc while fullscreen) only when the mirrored iPhone window has focus."""
+        if self._shutting_down or not self._current_pid or self._is_airplay_audio_only():
+            self._unregister_video_hotkeys()
+            return
+        try:
+            user32 = get_user32()
+            main_hwnd = int(self.winId())
+            if fg_hwnd is None:
+                fg_hwnd = int(user32.GetForegroundWindow() or 0)
+            on_video = bool(
+                fg_hwnd
+                and is_mirrored_video_hwnd(fg_hwnd, self._current_pid, exclude_hwnd=main_hwnd)
+            )
+            if not on_video:
+                self._unregister_video_hotkeys()
+                return
+
+            wh = wintypes.HWND(main_hwnd)
+            if not self._f11_hotkey_registered:
+                if user32.RegisterHotKey(wh, _HOTKEY_ID_F11, MOD_NOREPEAT, VK_F11):
+                    self._f11_hotkey_registered = True
+
+            root_hwnd = int(user32.GetAncestor(wintypes.HWND(fg_hwnd), GA_ROOT) or fg_hwnd)
+            want_esc = self._fullscreen_mgr.is_fullscreen(root_hwnd)
+            if want_esc and not self._esc_hotkey_registered:
+                if user32.RegisterHotKey(wh, _HOTKEY_ID_ESC, MOD_NOREPEAT, VK_ESCAPE):
+                    self._esc_hotkey_registered = True
+            elif not want_esc and self._esc_hotkey_registered:
+                user32.UnregisterHotKey(wh, _HOTKEY_ID_ESC)
+                self._esc_hotkey_registered = False
+        except Exception:
+            self._unregister_video_hotkeys()
+
+    def nativeEvent(self, eventType: Any, message: Any) -> Any:
+        try:
+            if bytes(eventType) == b"windows_generic_MSG" and message:
+                msg = wintypes.MSG.from_address(int(message))
+                if msg.message == WM_HOTKEY:
+                    hk_id = int(msg.wParam)
+                    if hk_id == _HOTKEY_ID_F11:
+                        QTimer.singleShot(0, self._toggle_mirror_fullscreen)
+                        return True, 0
+                    if hk_id == _HOTKEY_ID_ESC:
+                        QTimer.singleShot(0, self._exit_mirror_fullscreen)
+                        return True, 0
+        except Exception:
+            pass
+        return super().nativeEvent(eventType, message)
+
+    def _update_fullscreen_btn_ui(self) -> None:
+        if not hasattr(self, "fullscreen_btn"):
+            return
+        if self._fullscreen_mgr.is_fullscreen():
+            self.fullscreen_btn.setText("Exit Fullscreen (F11)")
+        else:
+            self.fullscreen_btn.setText("Fullscreen (F11)")
+
+    def _find_active_video_hwnd(self) -> Optional[int]:
+        if not self._current_pid or self._is_airplay_audio_only():
+            return None
+        from capture_manager import find_airplay_window
+
+        win = find_airplay_window(self._current_pid, exclude_hwnd=int(self.winId()))
+        return int(win.hwnd) if win is not None else None
+
+    def _toggle_mirror_fullscreen(self) -> None:
+        if self._shutting_down or self._is_airplay_audio_only():
+            return
+        hwnd = self._find_active_video_hwnd()
+        if not hwnd:
+            self._fullscreen_mgr.prune_dead()
+            self._update_fullscreen_btn_ui()
+            if self.isActiveWindow():
+                self.home_health_lbl.setText(
+                    "Start screen mirroring on your iPhone first, then press F11 for fullscreen"
+                )
+            return
+        ok, is_fs = self._fullscreen_mgr.toggle(hwnd)
+        if ok:
+            self._append_log(
+                "[Display] Mirrored screen: Fullscreen (F11 or Esc to exit)"
+                if is_fs
+                else "[Display] Mirrored screen: Windowed"
+            )
+            self._update_fullscreen_btn_ui()
+            self._sync_video_hotkeys()
+
+    def _exit_mirror_fullscreen(self) -> None:
+        if self._shutting_down:
+            return
+        hwnd = self._find_active_video_hwnd()
+        if not hwnd or not self._fullscreen_mgr.is_fullscreen(hwnd):
+            self._sync_video_hotkeys()
+            self._update_fullscreen_btn_ui()
+            return
+        if self._fullscreen_mgr.exit_fullscreen(hwnd):
+            self._append_log("[Display] Mirrored screen: Windowed")
+            self._update_fullscreen_btn_ui()
+            self._sync_video_hotkeys()
 
     # ── Capture (Screenshot & MP4 Record) ─────────────────────────────────────
 
@@ -3291,6 +3502,8 @@ class AirPlayReceiverWindow(QMainWindow):
         self._now_playing_timer.stop()
         self._record_timer.stop()
         self._usb_poll_timer.stop()
+        self._uninstall_foreground_hook()
+        self._fullscreen_mgr.clear()
         if self._ipc_server:
             try:
                 self._ipc_server.close()

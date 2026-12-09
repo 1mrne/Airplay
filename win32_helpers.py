@@ -19,6 +19,42 @@ TH32CS_SNAPPROCESS = 0x00000002
 PROCESS_TERMINATE = 0x0001
 
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+WINEVENTPROC = ctypes.WINFUNCTYPE(
+    None,
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    wintypes.HWND,
+    wintypes.LONG,
+    wintypes.LONG,
+    wintypes.DWORD,
+    wintypes.DWORD,
+)
+
+EVENT_SYSTEM_FOREGROUND = 0x0003
+WINEVENT_OUTOFCONTEXT = 0x0000
+WM_HOTKEY = 0x0312
+MOD_NOREPEAT = 0x4000
+VK_F11 = 0x7A
+VK_ESCAPE = 0x1B
+
+GWL_STYLE = -16
+GWL_EXSTYLE = -20
+WS_CAPTION = 0x00C00000
+WS_THICKFRAME = 0x00040000
+WS_MINIMIZEBOX = 0x00020000
+WS_MAXIMIZEBOX = 0x00010000
+WS_SYSMENU = 0x00080000
+WS_EX_DLGMODALFRAME = 0x00000001
+WS_EX_WINDOWEDGE = 0x00000100
+WS_EX_CLIENTEDGE = 0x00000200
+WS_EX_STATICEDGE = 0x00020000
+SW_MAXIMIZE = 3
+SW_RESTORE = 9
+SWP_NOZORDER = 0x0004
+SWP_FRAMECHANGED = 0x0020
+SWP_SHOWWINDOW = 0x0040
+SWP_NOOWNERZORDER = 0x0200
+GA_ROOT = 2
 
 
 class SHELLEXECUTEINFOW(ctypes.Structure):
@@ -221,7 +257,236 @@ def get_user32() -> ctypes.WinDLL:
     user32.MonitorFromWindow.restype = wintypes.HANDLE
     user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
     user32.GetMonitorInfoW.restype = wintypes.BOOL
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsZoomed.argtypes = [wintypes.HWND]
+    user32.IsZoomed.restype = wintypes.BOOL
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+    user32.RegisterHotKey.restype = wintypes.BOOL
+    user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.UnregisterHotKey.restype = wintypes.BOOL
+    user32.SetWinEventHook.argtypes = [
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HMODULE,
+        WINEVENTPROC,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    ]
+    user32.SetWinEventHook.restype = wintypes.HANDLE
+    user32.UnhookWinEvent.argtypes = [wintypes.HANDLE]
+    user32.UnhookWinEvent.restype = wintypes.BOOL
+    if hasattr(user32, "GetWindowLongPtrW"):
+        user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+        user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+    else:
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetWindowLongW.restype = ctypes.c_long
+        user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+        user32.SetWindowLongW.restype = ctypes.c_long
     return user32
+
+
+def _get_window_long_ptr(user32: ctypes.WinDLL, hwnd: int, index: int) -> int:
+    fn = getattr(user32, "GetWindowLongPtrW", None) or user32.GetWindowLongW
+    return int(fn(wintypes.HWND(hwnd), index))
+
+
+def _set_window_long_ptr(user32: ctypes.WinDLL, hwnd: int, index: int, value: int) -> int:
+    fn = getattr(user32, "SetWindowLongPtrW", None) or user32.SetWindowLongW
+    return int(fn(wintypes.HWND(hwnd), index, value))
+
+
+def is_mirrored_video_hwnd(hwnd: int, target_pid: Optional[int], exclude_hwnd: int = 0) -> bool:
+    """Return True if *hwnd* (or its top-level root) is the active mirrored iPhone video window."""
+    if not hwnd or not target_pid:
+        return False
+    try:
+        user32 = get_user32()
+        root = int(user32.GetAncestor(wintypes.HWND(hwnd), GA_ROOT) or hwnd)
+        if not root or (exclude_hwnd and root == exclude_hwnd):
+            return False
+        if not user32.IsWindow(wintypes.HWND(root)) or not user32.IsWindowVisible(wintypes.HWND(root)):
+            return False
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(wintypes.HWND(root), ctypes.byref(pid))
+        if int(pid.value) != int(target_pid):
+            return False
+        if int(target_pid) != os.getpid():
+            return True
+        cls_buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(wintypes.HWND(root), cls_buf, 256)
+        cls_lower = cls_buf.value.strip().lower()
+        if any(kw in cls_lower for kw in ("gstd3d11", "gstgl", "direct3d", "d3d11")):
+            return True
+        length = user32.GetWindowTextLengthW(wintypes.HWND(root))
+        title_buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(wintypes.HWND(root), title_buf, length + 1)
+        title_lower = title_buf.value.strip().lower()
+        return ("pc airplay studio" not in title_lower) and any(
+            kw in title_lower for kw in ("direct3d", "d3d11")
+        )
+    except Exception:
+        return False
+
+
+@dataclass
+class WindowFullscreenState:
+    """Saved pre-fullscreen Win32 styles and geometry for a mirrored video window."""
+
+    style: int
+    ex_style: int
+    left: int
+    top: int
+    width: int
+    height: int
+    was_maximized: bool
+
+
+class WindowFullscreenManager:
+    """Toggles borderless monitor-matched fullscreen on any Win32 video window HWND."""
+
+    _STRIP_STYLE = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
+    _STRIP_EX_STYLE = WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE
+
+    def __init__(self) -> None:
+        self._saved: dict[int, WindowFullscreenState] = {}
+
+    def prune_dead(self) -> None:
+        if not self._saved:
+            return
+        try:
+            user32 = get_user32()
+            dead = [h for h in self._saved if not user32.IsWindow(wintypes.HWND(h))]
+            for h in dead:
+                self._saved.pop(h, None)
+        except Exception:
+            self._saved.clear()
+
+    def is_fullscreen(self, hwnd: Optional[int] = None) -> bool:
+        self.prune_dead()
+        if hwnd is None:
+            return bool(self._saved)
+        return int(hwnd) in self._saved
+
+    def enter_fullscreen(self, hwnd: int) -> bool:
+        self.prune_dead()
+        if not hwnd:
+            return False
+        hwnd = int(hwnd)
+        if hwnd in self._saved:
+            return True
+        try:
+            user32 = get_user32()
+            wh = wintypes.HWND(hwnd)
+            if not user32.IsWindow(wh):
+                return False
+            if user32.IsIconic(wh):
+                user32.ShowWindow(wh, SW_RESTORE)
+            mon = get_window_monitor_rect(hwnd)
+            if mon is None:
+                return False
+            m_left, m_top, m_right, m_bottom, _ = mon
+            m_w = m_right - m_left
+            m_h = m_bottom - m_top
+            if m_w <= 0 or m_h <= 0:
+                return False
+
+            was_maximized = bool(user32.IsZoomed(wh))
+            if was_maximized:
+                user32.ShowWindow(wh, SW_RESTORE)
+
+            style = _get_window_long_ptr(user32, hwnd, GWL_STYLE)
+            ex_style = _get_window_long_ptr(user32, hwnd, GWL_EXSTYLE)
+            rect = wintypes.RECT()
+            if not user32.GetWindowRect(wh, ctypes.byref(rect)):
+                return False
+
+            state = WindowFullscreenState(
+                style=style,
+                ex_style=ex_style,
+                left=int(rect.left),
+                top=int(rect.top),
+                width=max(100, int(rect.right - rect.left)),
+                height=max(100, int(rect.bottom - rect.top)),
+                was_maximized=was_maximized,
+            )
+
+            _set_window_long_ptr(user32, hwnd, GWL_STYLE, style & ~self._STRIP_STYLE)
+            _set_window_long_ptr(user32, hwnd, GWL_EXSTYLE, ex_style & ~self._STRIP_EX_STYLE)
+            user32.SetWindowPos(
+                wh,
+                None,
+                m_left,
+                m_top,
+                m_w,
+                m_h,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            )
+            user32.SetForegroundWindow(wh)
+            self._saved[hwnd] = state
+            return True
+        except Exception:
+            return False
+
+    def exit_fullscreen(self, hwnd: int) -> bool:
+        self.prune_dead()
+        hwnd = int(hwnd)
+        state = self._saved.pop(hwnd, None)
+        if state is None:
+            return False
+        try:
+            user32 = get_user32()
+            wh = wintypes.HWND(hwnd)
+            if not user32.IsWindow(wh):
+                return False
+            _set_window_long_ptr(user32, hwnd, GWL_STYLE, state.style)
+            _set_window_long_ptr(user32, hwnd, GWL_EXSTYLE, state.ex_style)
+            user32.SetWindowPos(
+                wh,
+                None,
+                state.left,
+                state.top,
+                state.width,
+                state.height,
+                SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            )
+            if state.was_maximized:
+                user32.ShowWindow(wh, SW_MAXIMIZE)
+            return True
+        except Exception:
+            return False
+
+    def toggle(self, hwnd: int) -> tuple[bool, bool]:
+        """Toggle fullscreen for *hwnd*. Returns ``(ok, now_fullscreen)``."""
+        self.prune_dead()
+        hwnd = int(hwnd)
+        if hwnd in self._saved:
+            return self.exit_fullscreen(hwnd), False
+        ok = self.enter_fullscreen(hwnd)
+        return ok, ok
+
+    def clear(self) -> None:
+        self._saved.clear()
 
 
 def get_window_monitor_rect(hwnd: int) -> Optional[tuple[int, int, int, int, bool]]:

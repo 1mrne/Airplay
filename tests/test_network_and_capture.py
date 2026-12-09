@@ -181,3 +181,155 @@ def test_recording_session_retries_video_only_on_audio_failure(tmp_path: Path) -
         assert capture_manager._CAPTURE_MODE_CACHE[str(Path("ffmpeg.exe"))] == "gdigrab_nvenc"
         assert not any("audio=" in arg for arg in spawned[-1])
         sess.stop()
+
+
+def test_window_fullscreen_manager_toggle_normal_and_maximized() -> None:
+    import ctypes
+    from unittest.mock import patch
+    import win32_helpers as wh
+
+    class FakeUser32:
+        def __init__(self, *, maximized: bool = False, iconic: bool = False) -> None:
+            self.alive = True
+            self.maximized = maximized
+            self.iconic = iconic
+            self.styles = {
+                wh.GWL_STYLE: wh.WS_CAPTION | wh.WS_THICKFRAME | wh.WS_SYSMENU | 0x10000000,
+                wh.GWL_EXSTYLE: wh.WS_EX_WINDOWEDGE | wh.WS_EX_CLIENTEDGE | 0x00040000,
+            }
+            self.rect = (120, 80, 1400, 800)
+            self.show_calls: list[int] = []
+            self.pos_calls: list[tuple[int, int, int, int, int]] = []
+            self.fg_calls: list[int] = []
+
+        def IsWindow(self, _hwnd) -> bool:
+            return self.alive
+
+        def IsIconic(self, _hwnd) -> bool:
+            return self.iconic
+
+        def IsZoomed(self, _hwnd) -> bool:
+            return self.maximized
+
+        def ShowWindow(self, _hwnd, cmd: int) -> bool:
+            self.show_calls.append(cmd)
+            if cmd == wh.SW_RESTORE:
+                self.iconic = False
+                self.maximized = False
+            elif cmd == wh.SW_MAXIMIZE:
+                self.maximized = True
+            return True
+
+        def GetWindowLongPtrW(self, _hwnd, idx: int) -> int:
+            return self.styles[idx]
+
+        def SetWindowLongPtrW(self, _hwnd, idx: int, val: int) -> int:
+            prev = self.styles[idx]
+            self.styles[idx] = val
+            return prev
+
+        def GetWindowRect(self, _hwnd, rect_ptr) -> bool:
+            rect = ctypes.cast(rect_ptr, ctypes.POINTER(wh.wintypes.RECT)).contents
+            rect.left, rect.top, rect.right, rect.bottom = self.rect
+            return True
+
+        def SetWindowPos(self, _hwnd, _after, x: int, y: int, w: int, h: int, flags: int) -> bool:
+            self.pos_calls.append((x, y, w, h, flags))
+            self.rect = (x, y, x + w, y + h)
+            return True
+
+        def SetForegroundWindow(self, hwnd) -> bool:
+            self.fg_calls.append(int(hwnd.value if hasattr(hwnd, "value") else hwnd))
+            return True
+
+    # Normal windowed toggle -> fullscreen -> restored exact geometry
+    u32 = FakeUser32(maximized=False)
+    orig_style = u32.styles[wh.GWL_STYLE]
+    orig_ex = u32.styles[wh.GWL_EXSTYLE]
+    mgr = wh.WindowFullscreenManager()
+    with (
+        patch.object(wh, "get_user32", return_value=u32),
+        patch.object(wh, "get_window_monitor_rect", return_value=(0, 0, 1920, 1080, True)),
+    ):
+        ok, is_fs = mgr.toggle(0x1234)
+        assert (ok, is_fs) == (True, True)
+        assert mgr.is_fullscreen(0x1234)
+        assert (u32.styles[wh.GWL_STYLE] & wh.WS_CAPTION) == 0
+        assert (u32.styles[wh.GWL_EXSTYLE] & wh.WS_EX_WINDOWEDGE) == 0
+        assert u32.pos_calls[-1][:4] == (0, 0, 1920, 1080)
+
+        ok, is_fs = mgr.toggle(0x1234)
+        assert (ok, is_fs) == (True, False)
+        assert not mgr.is_fullscreen(0x1234)
+        assert u32.styles[wh.GWL_STYLE] == orig_style
+        assert u32.styles[wh.GWL_EXSTYLE] == orig_ex
+        assert u32.pos_calls[-1][:4] == (120, 80, 1280, 720)
+        assert wh.SW_MAXIMIZE not in u32.show_calls
+
+    # Maximized window -> fullscreen -> restores maximized state; dead HWND prunes cleanly
+    u32_max = FakeUser32(maximized=True)
+    mgr_max = wh.WindowFullscreenManager()
+    with (
+        patch.object(wh, "get_user32", return_value=u32_max),
+        patch.object(wh, "get_window_monitor_rect", return_value=(1920, 0, 4480, 1440, False)),
+    ):
+        assert mgr_max.enter_fullscreen(0x5678) is True
+        assert wh.SW_RESTORE in u32_max.show_calls
+        assert u32_max.pos_calls[-1][:4] == (1920, 0, 2560, 1440)
+        assert mgr_max.exit_fullscreen(0x5678) is True
+        assert u32_max.show_calls[-1] == wh.SW_MAXIMIZE
+
+        assert mgr_max.enter_fullscreen(0x5678) is True
+        u32_max.alive = False
+        assert not mgr_max.is_fullscreen(0x5678)
+
+
+def test_is_mirrored_video_hwnd_filters_pid_and_class() -> None:
+    import ctypes
+    import os
+    from unittest.mock import patch
+    import win32_helpers as wh
+
+    my_pid = os.getpid()
+
+    class FakeUser32:
+        def __init__(self, pid: int, cls: str, title: str) -> None:
+            self.pid = pid
+            self.cls = cls
+            self.title = title
+
+        def GetAncestor(self, hwnd, _flags) -> int:
+            return int(hwnd.value if hasattr(hwnd, "value") else hwnd)
+
+        def IsWindow(self, _hwnd) -> bool:
+            return True
+
+        def IsWindowVisible(self, _hwnd) -> bool:
+            return True
+
+        def GetWindowThreadProcessId(self, _hwnd, pid_ptr) -> int:
+            ctypes.cast(pid_ptr, ctypes.POINTER(wh.wintypes.DWORD)).contents.value = self.pid
+            return 1
+
+        def GetClassNameW(self, _hwnd, buf, _size: int) -> int:
+            buf.value = self.cls
+            return len(self.cls)
+
+        def GetWindowTextLengthW(self, _hwnd) -> int:
+            return len(self.title)
+
+        def GetWindowTextW(self, _hwnd, buf, _size: int) -> int:
+            buf.value = self.title
+            return len(self.title)
+
+    # External uxplay.exe window matches its PID, rejects other PIDs
+    with patch.object(wh, "get_user32", return_value=FakeUser32(9999, "GstD3D11Window", "Direct3D11 renderer")):
+        assert wh.is_mirrored_video_hwnd(0xAAA, target_pid=9999, exclude_hwnd=0x111) is True
+        assert wh.is_mirrored_video_hwnd(0xAAA, target_pid=8888, exclude_hwnd=0x111) is False
+        assert wh.is_mirrored_video_hwnd(0x111, target_pid=9999, exclude_hwnd=0x111) is False
+
+    # In-process Silent USB Direct: allows GStreamer D3D11 window, rejects Qt control panel
+    with patch.object(wh, "get_user32", return_value=FakeUser32(my_pid, "GstD3D11Window", "Direct3D11 renderer")):
+        assert wh.is_mirrored_video_hwnd(0xBBB, target_pid=my_pid, exclude_hwnd=0x111) is True
+    with patch.object(wh, "get_user32", return_value=FakeUser32(my_pid, "Qt672QWindowIcon", "PC AirPlay Studio")):
+        assert wh.is_mirrored_video_hwnd(0xCCC, target_pid=my_pid, exclude_hwnd=0x111) is False
