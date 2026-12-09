@@ -5,7 +5,14 @@ $pythonw    = Join-Path $projectDir '.venv\Scripts\pythonw.exe'
 $entryPyw   = Join-Path $projectDir 'AirPlay.pyw'
 $iconPath   = Join-Path $projectDir 'bin\uxplay\icon.ico'
 
-if (-not (Test-Path -LiteralPath $pythonw))  { throw "pythonw.exe not found: $pythonw" }
+if (-not (Test-Path -LiteralPath $pythonw)) {
+    $sysPythonw = Get-Command pythonw.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+    if ($sysPythonw) {
+        $pythonw = $sysPythonw
+    } else {
+        throw "pythonw.exe not found: $pythonw (create .venv or install Python 3.11+ first)"
+    }
+}
 if (-not (Test-Path -LiteralPath $entryPyw)) { throw "AirPlay.pyw not found: $entryPyw" }
 
 $activeDesktop = [Environment]::GetFolderPath('Desktop')
@@ -32,6 +39,20 @@ function Set-AirPlayShortcut {
 
 # 1. Create / update the shortcut on the real active Windows Desktop
 Set-AirPlayShortcut -Path $shortcutPath
+
+# Remove any temporary VBS desktop launcher now that the native icon shortcut exists
+$vbsDesktop = Join-Path $activeDesktopNorm 'PC AirPlay Studio.vbs'
+if (Test-Path -LiteralPath $vbsDesktop) {
+    Remove-Item -LiteralPath $vbsDesktop -Force -ErrorAction SilentlyContinue
+}
+
+# 1b. Create / update the Start Menu shortcut so Windows Search finds PC AirPlay Studio
+$startPrograms = [Environment]::GetFolderPath('Programs')
+$startShortcut = $null
+if (-not [string]::IsNullOrWhiteSpace($startPrograms) -and (Test-Path -LiteralPath $startPrograms)) {
+    $startShortcut = Join-Path $startPrograms 'PC AirPlay Studio.lnk'
+    Set-AirPlayShortcut -Path $startShortcut
+}
 
 # 2. Check alternate Desktop locations for stale AirPlay.lnk wrappers pointing to Launch AirPlay.bat
 $candidateDirs = @(
@@ -75,6 +96,9 @@ Write-Host "  Target:        $($verify.TargetPath)"
 Write-Host "  Arguments:     $($verify.Arguments)"
 Write-Host "  WorkingDir:    $($verify.WorkingDirectory)"
 Write-Host "  IconLocation:  $($verify.IconLocation)"
+if ($startShortcut) {
+    Write-Host "Start Menu OK:   $startShortcut"
+}
 if ($cleanedOrUpdated.Count -gt 0) {
     Write-Host "Updated alternate shortcut(s):"
     foreach ($item in $cleanedOrUpdated) {

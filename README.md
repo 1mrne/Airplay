@@ -38,10 +38,14 @@ git clone https://github.com/1mrne/Airplay.git
 cd Airplay
 python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
+```
+
+Launch with zero console window (double-click **`Launch PC AirPlay Studio.vbs`** or run):
+```powershell
 .\.venv\Scripts\pythonw.exe AirPlay.pyw
 ```
 
-Create the Desktop shortcut (`AirPlay.lnk`):
+Create Desktop (`AirPlay.lnk`) & Start Menu shortcuts (double-click **`Create Desktop Launcher.bat`** or run):
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\update_desktop_shortcut.ps1
 ```
