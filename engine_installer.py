@@ -87,6 +87,9 @@ def find_winget_installed_uxplay() -> Optional[Path]:
     return None
 
 
+_PLUGIN_STAMP_CACHE: dict[str, tuple[int, str]] = {}
+
+
 def build_uxplay_env(exe_path: Path) -> dict[str, str]:
     """Build environment variables so uxplay.exe finds its bundled GStreamer plugins and DLLs."""
     env = os.environ.copy()
@@ -112,20 +115,31 @@ def build_uxplay_env(exe_path: Path) -> dict[str, str]:
     registry_path = root_dir / "gst-registry.bin"
     stamp_path = root_dir / "gst-registry.path"
     if plugin_dir.is_dir():
-        dll_count = 0
-        max_mtime_ns = 0
+        resolved_plugin = str(plugin_dir.resolve())
         try:
-            with os.scandir(plugin_dir) as it:
-                for entry in it:
-                    if entry.name.lower().endswith(".dll") and entry.is_file():
-                        dll_count += 1
-                        try:
-                            max_mtime_ns = max(max_mtime_ns, entry.stat().st_mtime_ns)
-                        except OSError:
-                            pass
+            dir_mtime_ns = plugin_dir.stat().st_mtime_ns
         except OSError:
-            pass
-        plugin_stamp = f"{plugin_dir.resolve()}|{dll_count}|{max_mtime_ns}"
+            dir_mtime_ns = -1
+        cached = _PLUGIN_STAMP_CACHE.get(resolved_plugin)
+        if cached is not None and cached[0] == dir_mtime_ns and dir_mtime_ns >= 0:
+            plugin_stamp = cached[1]
+        else:
+            dll_count = 0
+            max_mtime_ns = 0
+            try:
+                with os.scandir(plugin_dir) as it:
+                    for entry in it:
+                        if entry.name.lower().endswith(".dll") and entry.is_file():
+                            dll_count += 1
+                            try:
+                                max_mtime_ns = max(max_mtime_ns, entry.stat().st_mtime_ns)
+                            except OSError:
+                                pass
+            except OSError:
+                pass
+            plugin_stamp = f"{resolved_plugin}|{dll_count}|{max_mtime_ns}"
+            if dir_mtime_ns >= 0:
+                _PLUGIN_STAMP_CACHE[resolved_plugin] = (dir_mtime_ns, plugin_stamp)
     else:
         plugin_stamp = str(root_dir.resolve())
     env["GST_REGISTRY"] = str(registry_path)
@@ -160,7 +174,7 @@ def verify_uxplay_binary(exe_path: Path) -> tuple[bool, str]:
     if not exe_path.is_file():
         return False, f"Executable not found: {exe_path}"
     if exe_path.name.lower() == "uxplay-windows.exe":
-        return True, f"Found GUI wrapper binary at {exe_path}"
+        return False, f"GUI wrapper {exe_path.name} does not support UxPlay CLI flags; require uxplay.exe"
 
     try:
         proc = subprocess.run(

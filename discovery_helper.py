@@ -364,7 +364,11 @@ class MdnsDiscoveryBooster:
             burst_ev = self._burst_event
         burst_ev.set()
 
-    def stop(self, send_goodbye: bool = True) -> None:
+    def stop(
+        self,
+        send_goodbye: bool = True,
+        should_send_goodbye: Optional[Callable[[], bool]] = None,
+    ) -> None:
         with self._lock:
             stop_ev = self._stop_event
             burst_ev = self._burst_event
@@ -381,7 +385,7 @@ class MdnsDiscoveryBooster:
             items = list(self._packets_by_ip.items())
             self._packets_by_ip = {}
             self._target_ips = []
-        if send_goodbye:
+        if send_goodbye and (should_send_goodbye is None or should_send_goodbye()):
             for ip, packets in items:
                 if packets and ip and ip != "Unavailable":
                     self._send_packets(ip, [_zero_ttl_goodbye(p) for p in packets])
@@ -515,7 +519,9 @@ class MdnsDiscoveryBooster:
                 for ip, pkts in cur_items:
                     self._send_packets(ip, pkts)
 
-        # Keep advertising every 2.0s while waiting for an iPhone
+        # Keep advertising every 2.0s while waiting for an iPhone; back off missing-IP probes (2s..30s)
+        probe_backoff = 2.0
+        next_probe_at = 0.0
         while not stop_event.is_set():
             triggered = burst_event.wait(timeout=2.0)
             burst_event.clear()
@@ -528,7 +534,8 @@ class MdnsDiscoveryBooster:
                 ips = list(self._target_ips)
                 missing_ips = [ip for ip in ips if not self._packets_by_ip.get(ip)]
 
-            if missing_ips:
+            now_mono = time.monotonic()
+            if missing_ips and (triggered or now_mono >= next_probe_at):
                 newly_ok, port = self._probe_missing_ips(
                     receiver_name,
                     missing_ips,
@@ -539,13 +546,22 @@ class MdnsDiscoveryBooster:
                 )
                 if port is not None:
                     srv_port = port
-                if newly_ok and on_status and not stop_event.is_set():
-                    with self._lock:
-                        if generation != self._generation:
-                            return
-                        live_ips = [ip for ip, pkts in self._packets_by_ip.items() if pkts]
-                    if live_ips:
-                        on_status(True, srv_port, self._format_live_status(live_ips, srv_port))
+                if newly_ok:
+                    probe_backoff = 2.0
+                    next_probe_at = 0.0
+                    if on_status and not stop_event.is_set():
+                        with self._lock:
+                            if generation != self._generation:
+                                return
+                            live_ips = [ip for ip, pkts in self._packets_by_ip.items() if pkts]
+                        if live_ips:
+                            on_status(True, srv_port, self._format_live_status(live_ips, srv_port))
+                else:
+                    next_probe_at = time.monotonic() + probe_backoff
+                    probe_backoff = min(30.0, probe_backoff * 2.0)
+            elif not missing_ips:
+                probe_backoff = 2.0
+                next_probe_at = 0.0
 
             with self._lock:
                 if generation != self._generation:

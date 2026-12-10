@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import io
 import os
 from pathlib import Path
 import sys
@@ -47,6 +48,22 @@ def _write_crash(log_path: Path, header: str, body: str) -> None:
     _append_raw(log_path, entry)
 
 
+class _LazyCrashBuffer:
+    """Binary buffer shim for _LazyCrashStream so libraries writing to .buffer don't raise."""
+
+    def __init__(self, log_path: Path) -> None:
+        self._log_path = log_path
+
+    def write(self, data: bytes) -> int:
+        if not data:
+            return 0
+        _append_raw(self._log_path, bytes(data).decode("utf-8", errors="replace"))
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+
 class _LazyCrashStream:
     """File-like stream for pythonw.exe that only touches disk when output is actually written."""
 
@@ -55,6 +72,7 @@ class _LazyCrashStream:
 
     def __init__(self, log_path: Path) -> None:
         self._log_path = log_path
+        self.buffer = _LazyCrashBuffer(log_path)
 
     def write(self, data: str) -> int:
         if not data:
@@ -78,6 +96,9 @@ class _LazyCrashStream:
 
     def readable(self) -> bool:
         return False
+
+    def fileno(self) -> int:
+        raise io.UnsupportedOperation("fileno")
 
     def close(self) -> None:
         self.closed = True

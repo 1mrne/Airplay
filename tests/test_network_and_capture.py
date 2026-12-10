@@ -351,3 +351,151 @@ def test_late_rtp_packet_marks_current_au_corrupt() -> None:
     assert au is None
     assert need_pli is False
     assert reasm.au_corrupt is True
+
+
+def test_streamed_mka_vint_size_and_direct_recorder_concurrency(tmp_path: Path) -> None:
+    import threading
+    from unittest.mock import patch
+    import stream_muxer as sm
+
+    # 1. Verify streamed write_aac_eld_mka patches exact 8-byte Segment VINT size
+    mka_path = tmp_path / "out.mka"
+    frames = [(10.0 + i * 0.02, b"\xAA\xBB\xCC" * 10) for i in range(50)]
+    count = sm.write_aac_eld_mka(frames, 10.0, mka_path)
+    assert count == 50
+    raw = mka_path.read_bytes()
+    seg_idx = raw.index(b"\x18\x53\x80\x67")
+    vint_bytes = raw[seg_idx + 4 : seg_idx + 12]
+    patched_len = int.from_bytes(vint_bytes, "big") & ((1 << 56) - 1)
+    assert patched_len == len(raw) - (seg_idx + 12)
+
+    # 2. Verify DirectStreamRecorder offloads writes and handles concurrent push + stop cleanly
+    rec = sm.DirectStreamRecorder()
+    remux_calls: list[tuple[Path, Path | None, Path]] = []
+
+    def _fake_remux(_ff, ts_path, mka_p, out_p, **_kw):
+        assert ts_path.is_file() and ts_path.stat().st_size > 0
+        remux_calls.append((ts_path, mka_p, out_p))
+        out_p.write_bytes(b"ftypmp42")
+        return True, "ok"
+
+    with patch.object(sm, "_remux_ts_and_mka_to_mp4", side_effect=_fake_remux):
+        ok, _ = rec.start(tmp_path / "caps", Path("ffmpeg.exe"))
+        assert ok is True
+
+        def _producer() -> None:
+            for i in range(40):
+                rec.push_video(b"\x00\x00\x00\x01\x26\x01\xAF" + bytes([i]), i == 0, 100.0 + i * 0.016)
+                rec.push_audio(b"\x11\x22\x33\x44", 100.0 + i * 0.016)
+
+        t = threading.Thread(target=_producer)
+        t.start()
+        t.join(timeout=5.0)
+        out = rec.stop()
+        assert out is not None and out.is_file()
+        assert len(remux_calls) == 1
+        assert remux_calls[0][1] is not None  # MKA audio stream was muxed
+
+
+def test_mdns_booster_suppresses_goodbye_when_predicate_false() -> None:
+    from unittest.mock import patch
+    import discovery_helper as dh
+
+    booster = dh.MdnsDiscoveryBooster()
+    booster._packets_by_ip = {"192.168.1.10": [b"\x00" * 20]}
+    booster._target_ips = ["192.168.1.10"]
+    sent: list[tuple[str, list[bytes]]] = []
+
+    with patch.object(booster, "_send_packets", side_effect=lambda ip, pkts: sent.append((ip, pkts))):
+        booster.stop(send_goodbye=True, should_send_goodbye=lambda: False)
+    assert sent == []
+
+
+def test_verify_uxplay_rejects_gui_wrapper_and_lazy_crash_stream(tmp_path: Path) -> None:
+    import io
+    import pytest
+    import engine_installer
+    import importlib.util
+
+    fake_gui = tmp_path / "uxplay-windows.exe"
+    fake_gui.write_bytes(b"MZ")
+    ok, msg = engine_installer.verify_uxplay_binary(fake_gui)
+    assert ok is False
+    assert "CLI flags" in msg
+
+    spec = importlib.util.spec_from_file_location("airplay_pyw_mod", Path(__file__).resolve().parent.parent / "AirPlay.pyw")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    log_file = tmp_path / "crash.log"
+    stream = mod._LazyCrashStream(log_file)
+    assert stream.writable() is True
+    assert stream.readable() is False
+    assert stream.closed is False
+    assert not log_file.exists()
+    stream.buffer.write(b"hello bytes\n")
+    assert log_file.read_text(encoding="utf-8") == "hello bytes\n"
+    with pytest.raises(io.UnsupportedOperation):
+        stream.fileno()
+    stream.close()
+    assert stream.closed is True
+
+
+def test_app_lifecycle_finalize_idempotent_and_record_start_race() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+    import app
+
+    # 1. _finalize_stopped_state is provably once per worker generation
+    dummy = SimpleNamespace(
+        _worker_gen=3,
+        _finalized_worker_gen=-1,
+        _stopping_worker=True,
+        toggle_btn=MagicMock(),
+        _current_pid=1234,
+        _fullscreen_mgr=MagicMock(),
+        _unregister_video_hotkeys=MagicMock(),
+        _update_fullscreen_btn_ui=MagicMock(),
+        _live_fps=60.0,
+        _active_ips=["192.168.1.5"],
+        _active_airplay_port=7101,
+        _set_controls_locked=MagicMock(),
+        _apply_status_pill=MagicMock(),
+        _sync_transport_ui=MagicMock(),
+        _refresh_diagnostics=MagicMock(),
+        _restart_after_stop=False,
+    )
+    app.AirPlayReceiverWindow._finalize_stopped_state(dummy, 3)
+    app.AirPlayReceiverWindow._finalize_stopped_state(dummy, 3)
+    assert dummy._refresh_diagnostics.call_count == 1
+    assert dummy._stopping_worker is False
+
+    # 2. _on_record_start_done when receiver is gone stops recorder via RecordStopWorker + connects completed
+    fake_rec = MagicMock()
+    created_workers: list[MagicMock] = []
+
+    def _fake_stop_worker(rec, parent):
+        w = MagicMock()
+        w.rec = rec
+        created_workers.append(w)
+        return w
+
+    dummy_rec = SimpleNamespace(
+        _shutting_down=False,
+        _stopping_worker=True,
+        _worker=None,
+        record_btn=MagicMock(),
+        _record_stop_worker=None,
+        _attach_worker_cleanup=MagicMock(),
+        _on_record_stop_done=MagicMock(),
+        _reset_recording_ui=MagicMock(),
+        _begin_recording_ui=MagicMock(),
+    )
+    with patch.object(app, "RecordStopWorker", side_effect=_fake_stop_worker):
+        app.AirPlayReceiverWindow._on_record_start_done(dummy_rec, fake_rec, True, "started")
+    assert len(created_workers) == 1
+    assert created_workers[0].rec is fake_rec
+    created_workers[0].completed.connect.assert_called_once_with(dummy_rec._on_record_stop_done)
+    created_workers[0].start.assert_called_once()
+    dummy_rec._begin_recording_ui.assert_not_called()

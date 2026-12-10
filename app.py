@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import ctypes
 from ctypes import wintypes
 from datetime import datetime
@@ -14,16 +15,20 @@ import sys
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from PySide6.QtCore import QFileSystemWatcher, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QFileSystemWatcher, QPoint, QPointF, QRect, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
+    QBrush,
     QColor,
     QCloseEvent,
+    QFont,
     QIcon,
     QKeySequence,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPaintEvent,
+    QPen,
     QPixmap,
     QShortcut,
 )
@@ -42,6 +47,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QSystemTrayIcon,
     QTabWidget,
     QVBoxLayout,
@@ -117,248 +123,334 @@ def migrate_legacy_runtime_files(
 
 STYLESHEET = """
 QMainWindow, QWidget#CentralRoot {
-    background-color: #141415;
-    color: #EDEDED;
+    background-color: #090B0E;
+    color: #EEF2F7;
     font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
     font-size: 13px;
 }
+QWidget#DeckContainer {
+    background: transparent;
+}
 QFrame.Card {
-    background-color: #19191B;
-    border: 1px solid rgba(237, 237, 237, 20);
+    background-color: #11151C;
+    border: 1px solid #1E2633;
     border-radius: 12px;
 }
+QFrame#HeroCard {
+    background-color: #10141B;
+    border: 1px solid #222B3A;
+    border-radius: 14px;
+}
 QFrame.SubCard {
-    background-color: #141415;
-    border: 1px solid rgba(237, 237, 237, 18);
+    background-color: #0D1117;
+    border: 1px solid #1B2330;
     border-radius: 8px;
 }
-QLabel#Wordmark {
-    color: #EDEDED;
-    font-size: 16px;
-    font-weight: 600;
+QFrame#SegmentedRail {
+    background-color: #0B0E14;
+    border: 1px solid #1C2432;
+    border-radius: 10px;
 }
-QLabel.SectionTitle {
-    color: #EDEDED;
-    font-size: 13px;
+QPushButton.RailSegment {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 7px 14px;
+    color: #7C889B;
+    font-size: 12px;
     font-weight: 500;
 }
+QPushButton.RailSegment:hover {
+    color: #CBD5E1;
+    background-color: rgba(255, 255, 255, 8);
+}
+QPushButton.RailSegment[active="true"] {
+    background-color: #182130;
+    border: 1px solid rgba(56, 189, 248, 115);
+    color: #EEF2F7;
+    font-weight: 600;
+}
+QPushButton.RailSegment:disabled {
+    color: #465063;
+    background-color: transparent;
+    border-color: transparent;
+}
+QPushButton.RailSegment[active="true"]:disabled {
+    background-color: #131924;
+    border: 1px solid rgba(56, 189, 248, 48);
+    color: #7C889B;
+}
+QLabel#Wordmark {
+    color: #F8FAFC;
+    font-family: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
+}
+QLabel.SectionTitle {
+    color: #E2E8F0;
+    font-size: 13px;
+    font-weight: 600;
+}
 QLabel.Secondary {
-    color: #A1A1A6;
+    color: #94A3B8;
     font-size: 13px;
     font-weight: 400;
 }
 QLabel.Muted {
-    color: #85858B;
+    color: #7C889B;
     font-size: 12px;
     font-weight: 400;
 }
 QLabel.ValueText {
-    color: #EDEDED;
+    color: #EEF2F7;
     font-size: 12px;
     font-weight: 500;
 }
 QLabel.MonoValue {
-    color: #EDEDED;
+    color: #EEF2F7;
     font-family: "Cascadia Mono", "Cascadia Code", "Consolas", monospace;
     font-size: 12px;
     font-weight: 500;
 }
 QLineEdit, QComboBox {
-    background-color: #232325;
-    border: 1px solid rgba(237, 237, 237, 23);
+    background-color: #0D1117;
+    border: 1px solid #222B3A;
     border-radius: 8px;
     padding: 8px 12px;
-    color: #EDEDED;
+    color: #EEF2F7;
     font-size: 13px;
     min-height: 20px;
 }
 QLineEdit:focus, QComboBox:focus {
-    border: 1px solid rgba(237, 237, 237, 92);
+    border: 1px solid #38BDF8;
 }
 QLineEdit:disabled, QComboBox:disabled {
-    color: #5C5C62;
-    background-color: #18181A;
-    border-color: rgba(237, 237, 237, 13);
+    color: #4E5869;
+    background-color: #0B0E14;
+    border-color: #161C26;
 }
 QComboBox::drop-down {
     subcontrol-origin: padding;
     subcontrol-position: top right;
     width: 28px;
-    border-left: 1px solid rgba(237, 237, 237, 18);
+    border-left: 1px solid #1C2432;
 }
 QComboBox::down-arrow {
     width: 0px;
     height: 0px;
     border-left: 4px solid transparent;
     border-right: 4px solid transparent;
-    border-top: 5px solid #85858B;
+    border-top: 5px solid #7C889B;
 }
 QComboBox::down-arrow:disabled {
-    border-top-color: #5C5C62;
+    border-top-color: #465063;
 }
 QComboBox QAbstractItemView {
-    background-color: #19191B;
-    color: #EDEDED;
-    selection-background-color: #2B2B2E;
-    selection-color: #EDEDED;
-    border: 1px solid rgba(237, 237, 237, 28);
+    background-color: #11151C;
+    color: #EEF2F7;
+    selection-background-color: #1C2738;
+    selection-color: #EEF2F7;
+    border: 1px solid #253042;
     padding: 4px;
     outline: 0;
 }
 QPushButton {
-    background-color: #232325;
-    border: 1px solid rgba(237, 237, 237, 23);
+    background-color: #171D28;
+    border: 1px solid #242E3F;
     border-radius: 8px;
-    padding: 8px 16px;
-    color: #EDEDED;
-    font-size: 13px;
+    padding: 8px 14px;
+    color: #E2E8F0;
+    font-size: 12.5px;
     font-weight: 500;
 }
 QPushButton:hover {
-    background-color: #2B2B2E;
-    border-color: rgba(237, 237, 237, 40);
+    background-color: #1E2736;
+    border-color: #34435C;
+    color: #F8FAFC;
 }
 QPushButton:pressed {
-    background-color: #1D1D1F;
+    background-color: #121720;
 }
 QPushButton:disabled {
-    color: #5C5C62;
-    background-color: #18181A;
-    border-color: rgba(237, 237, 237, 13);
+    color: #4B5568;
+    background-color: #10141C;
+    border-color: #181F2B;
+}
+QPushButton.DeckBtn {
+    background-color: #141A24;
+    border: 1px solid #222C3D;
+    border-radius: 9px;
+    padding: 10px 12px;
+    color: #E2E8F0;
+    font-size: 12.5px;
+    font-weight: 500;
+    text-align: left;
+}
+QPushButton.DeckBtn:hover {
+    background-color: #1B2433;
+    border-color: rgba(56, 189, 248, 105);
+    color: #F8FAFC;
+}
+QPushButton.DeckBtn:pressed {
+    background-color: #11161F;
+}
+QPushButton.DeckBtn:disabled {
+    color: #465063;
+    background-color: #0E1219;
+    border-color: #171E2A;
 }
 QPushButton.QuietBtn {
     background-color: transparent;
-    border: 1px solid rgba(237, 237, 237, 23);
-    padding: 8px 12px;
-    color: #A1A1A6;
+    border: 1px solid #222B3A;
+    padding: 7px 12px;
+    color: #94A3B8;
     font-weight: 500;
 }
 QPushButton.QuietBtn:hover {
-    background-color: #232325;
-    border-color: rgba(237, 237, 237, 40);
-    color: #EDEDED;
+    background-color: #171D28;
+    border-color: #334155;
+    color: #F8FAFC;
 }
 QPushButton.QuietBtn:pressed {
-    background-color: #1D1D1F;
+    background-color: #11151C;
 }
 QPushButton#PrimaryStart {
-    background-color: #EDEDED;
-    border: 1px solid #EDEDED;
-    color: #141415;
+    background-color: #38BDF8;
+    border: 1px solid #56CCF9;
+    border-radius: 9px;
+    color: #06131D;
     font-weight: 600;
     font-size: 13px;
     padding: 8px 20px;
 }
 QPushButton#PrimaryStart:hover {
-    background-color: #FFFFFF;
-    border-color: #FFFFFF;
+    background-color: #60CEFA;
+    border-color: #7DD8FC;
 }
 QPushButton#PrimaryStart:pressed {
-    background-color: #D4D4D8;
+    background-color: #0EA5E9;
+}
+QPushButton#PrimaryStart:disabled {
+    background-color: #1A2838;
+    border-color: #243548;
+    color: #64748B;
 }
 QPushButton#PrimaryStop {
-    background-color: #C9363B;
-    border: 1px solid #D9484D;
+    background-color: #E11D48;
+    border: 1px solid #F43F5E;
+    border-radius: 9px;
     color: #FFFFFF;
     font-weight: 600;
     font-size: 13px;
     padding: 8px 20px;
 }
 QPushButton#PrimaryStop:hover {
-    background-color: #B32D32;
+    background-color: #BE123C;
 }
 QPushButton#PrimaryStop:pressed {
-    background-color: #99252A;
+    background-color: #9F1239;
 }
 QPushButton#RecordActive {
-    background-color: #2A1617;
-    border: 1px solid rgba(229, 72, 77, 115);
-    color: #F2A3A6;
-    font-weight: 500;
+    background-color: #2A1219;
+    border: 1px solid rgba(244, 63, 94, 150);
+    border-radius: 9px;
+    color: #FDA4AF;
+    font-weight: 600;
+    padding: 10px 12px;
+    text-align: left;
 }
 QPushButton#QuitBtn {
     background-color: transparent;
-    border: 1px solid rgba(237, 237, 237, 23);
-    padding: 8px 12px;
-    color: #A1A1A6;
+    border: 1px solid #222B3A;
+    padding: 7px 12px;
+    color: #94A3B8;
     font-weight: 500;
 }
 QPushButton#QuitBtn:hover {
-    background-color: rgba(229, 72, 77, 36);
-    border-color: rgba(229, 72, 77, 102);
-    color: #F2A3A6;
+    background-color: rgba(244, 63, 94, 34);
+    border-color: rgba(244, 63, 94, 115);
+    color: #FDA4AF;
 }
 QPushButton#QuitBtn:pressed {
-    background-color: rgba(229, 72, 77, 56);
+    background-color: rgba(244, 63, 94, 58);
 }
 QPushButton.ModeBtn {
-    background-color: #141415;
-    border: 1px solid rgba(237, 237, 237, 20);
-    border-radius: 8px;
-    padding: 12px 16px;
+    background-color: #0D1117;
+    border: 1px solid #1E2633;
+    border-radius: 9px;
+    padding: 10px 10px;
     text-align: center;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 500;
-    color: #A1A1A6;
+    color: #8A96A8;
 }
 QPushButton.ModeBtn:hover {
-    background-color: #1E1E21;
-    border-color: rgba(237, 237, 237, 36);
-    color: #EDEDED;
+    background-color: #151C27;
+    border-color: #2E3A4E;
+    color: #EEF2F7;
 }
 QPushButton.ModeBtn[active="true"] {
-    background-color: #232325;
-    border: 1px solid rgba(237, 237, 237, 76);
-    color: #EDEDED;
+    background-color: #162231;
+    border: 1px solid rgba(56, 189, 248, 125);
+    color: #F8FAFC;
+    font-weight: 600;
+}
+QPushButton.ModeBtn:disabled {
+    color: #465063;
+    background-color: #0B0E14;
+    border-color: #151B24;
 }
 QTabWidget::pane {
     border: none;
-    border-top: 1px solid rgba(237, 237, 237, 20);
     background: transparent;
-    margin-top: 0px;
+    margin-top: 4px;
 }
 QTabBar {
     background: transparent;
 }
 QTabBar::tab {
     background: transparent;
-    color: #85858B;
-    border: none;
-    border-bottom: 2px solid transparent;
-    padding: 8px 16px;
-    margin-right: 4px;
+    color: #7C889B;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 7px 16px;
+    margin-right: 6px;
     font-weight: 500;
-    font-size: 13px;
+    font-size: 12.5px;
 }
 QTabBar::tab:hover {
-    color: #EDEDED;
+    color: #E2E8F0;
+    background-color: #11161F;
 }
 QTabBar::tab:selected {
-    color: #EDEDED;
-    border-bottom: 2px solid #EDEDED;
+    color: #F8FAFC;
+    background-color: #161E2B;
+    border: 1px solid #263347;
+    font-weight: 600;
 }
 QPlainTextEdit {
-    background-color: #0F0F10;
-    border: 1px solid rgba(237, 237, 237, 20);
-    border-radius: 8px;
-    color: #D4D4D8;
+    background-color: #080A0D;
+    border: 1px solid #1B2330;
+    border-radius: 9px;
+    color: #CBD5E1;
     font-family: "Cascadia Mono", "Cascadia Code", "Consolas", monospace;
     font-size: 11px;
     padding: 12px;
 }
 QScrollBar:vertical {
-    background: #0F0F10;
+    background: #080A0D;
     width: 8px;
     margin: 4px 2px;
     border-radius: 4px;
 }
 QScrollBar::handle:vertical {
-    background: #2B2B2E;
+    background: #232C3C;
     min-height: 24px;
     border-radius: 4px;
 }
 QScrollBar::handle:vertical:hover {
-    background: #3E3E42;
+    background: #35445C;
 }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0px;
@@ -525,6 +617,7 @@ class StatusTally(QFrame):
         layout.setSpacing(8)
         layout.addWidget(self._dot, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self._lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._last_state: Optional[tuple[str, str, str, str, str]] = None
         self.set_state(dot_color, text)
 
     def text(self) -> str:
@@ -537,17 +630,21 @@ class StatusTally(QFrame):
         self,
         dot_color: str,
         text: str,
-        text_color: str = "#EDEDED",
-        border_color: str = "rgba(237, 237, 237, 20)",
-        bg_color: str = "#141415",
+        text_color: str = "#EEF2F7",
+        border_color: str = "#222B3A",
+        bg_color: str = "#0D1117",
     ) -> None:
+        state_key = (dot_color, text, text_color, border_color, bg_color)
+        if state_key == self._last_state:
+            return
+        self._last_state = state_key
         self._dot.set_color(dot_color)
         self._lbl.setText(text)
         self._lbl.setStyleSheet(
             f"color: {text_color}; background: transparent; border: none; padding: 0;"
         )
         self.setStyleSheet(
-            f"StatusTally {{ background-color: {bg_color}; border: 1px solid {border_color}; border-radius: 6px; }}"
+            f"StatusTally {{ background-color: {bg_color}; border: 1px solid {border_color}; border-radius: 8px; }}"
         )
 
 
@@ -652,17 +749,17 @@ class ToggleSwitch(QCheckBox):
         track_rect = QRect(0, track_y, self._TRACK_W, self._TRACK_H)
 
         if not enabled:
-            track_color = QColor("#525258") if checked else QColor("#222226")
-            knob_color = QColor("#19191B") if checked else QColor("#5C5C62")
-            text_color = QColor("#5C5C62")
+            track_color = QColor("#1D3342") if checked else QColor("#151A24")
+            knob_color = QColor("#0D1117") if checked else QColor("#465063")
+            text_color = QColor("#4B5568")
         elif checked:
-            track_color = QColor("#EDEDED")
-            knob_color = QColor("#141415")
-            text_color = QColor("#EDEDED")
+            track_color = QColor("#38BDF8")
+            knob_color = QColor("#06131D")
+            text_color = QColor("#EEF2F7")
         else:
-            track_color = QColor("#2B2B2E")
-            knob_color = QColor("#A1A1A6")
-            text_color = QColor("#A1A1A6")
+            track_color = QColor("#222B3A")
+            knob_color = QColor("#94A3B8")
+            text_color = QColor("#94A3B8")
 
         # Draw pill track
         painter.setPen(Qt.PenStyle.NoPen)
@@ -692,6 +789,369 @@ class ToggleSwitch(QCheckBox):
             )
 
         painter.end()
+
+
+def _make_vector_icon(kind: str, color: str = "#CBD5E1", size: int = 16) -> QIcon:
+    """Paint crisp 2x-DPI minimal 1.5px geometric vector icons with zero external assets."""
+    scale = 2
+    px = size * scale
+    pix = QPixmap(px, px)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(scale, scale)
+    c = QColor(color)
+    pen = QPen(c, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+    if kind == "camera":
+        p.drawRoundedRect(QRectF(2.0, 4.0, 12.0, 9.0), 2.2, 2.2)
+        p.drawLine(QPointF(5.5, 4.0), QPointF(6.5, 2.5))
+        p.drawLine(QPointF(6.5, 2.5), QPointF(9.5, 2.5))
+        p.drawLine(QPointF(9.5, 2.5), QPointF(10.5, 4.0))
+        p.drawEllipse(QPointF(8.0, 8.5), 2.3, 2.3)
+    elif kind == "record":
+        p.drawEllipse(QPointF(8.0, 8.0), 5.8, 5.8)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        p.drawEllipse(QPointF(8.0, 8.0), 2.7, 2.7)
+    elif kind == "replay":
+        p.drawArc(QRectF(2.5, 2.5, 11.0, 11.0), 40 * 16, 275 * 16)
+        p.drawLine(QPointF(3.2, 5.2), QPointF(3.2, 2.5))
+        p.drawLine(QPointF(3.2, 5.2), QPointF(6.0, 5.2))
+    elif kind == "fullscreen":
+        p.drawLine(QPointF(2.5, 5.8), QPointF(2.5, 2.5))
+        p.drawLine(QPointF(2.5, 2.5), QPointF(5.8, 2.5))
+        p.drawLine(QPointF(10.2, 2.5), QPointF(13.5, 2.5))
+        p.drawLine(QPointF(13.5, 2.5), QPointF(13.5, 5.8))
+        p.drawLine(QPointF(2.5, 10.2), QPointF(2.5, 13.5))
+        p.drawLine(QPointF(2.5, 13.5), QPointF(5.8, 13.5))
+        p.drawLine(QPointF(10.2, 13.5), QPointF(13.5, 13.5))
+        p.drawLine(QPointF(13.5, 13.5), QPointF(13.5, 10.2))
+    elif kind == "usb":
+        p.drawRoundedRect(QRectF(4.8, 2.0, 6.4, 4.4), 1.0, 1.0)
+        p.drawRoundedRect(QRectF(3.6, 6.4, 8.8, 4.2), 1.6, 1.6)
+        p.drawLine(QPointF(8.0, 10.6), QPointF(8.0, 14.0))
+    elif kind == "folder":
+        path = QPainterPath()
+        path.moveTo(2.0, 4.5)
+        path.lineTo(2.0, 12.5)
+        path.lineTo(14.0, 12.5)
+        path.lineTo(14.0, 5.2)
+        path.lineTo(8.2, 5.2)
+        path.lineTo(6.8, 3.5)
+        path.lineTo(2.8, 3.5)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif kind == "bolt":
+        path = QPainterPath()
+        path.moveTo(9.2, 1.8)
+        path.lineTo(3.6, 8.6)
+        path.lineTo(7.8, 8.6)
+        path.lineTo(6.8, 14.2)
+        path.lineTo(12.4, 7.4)
+        path.lineTo(8.2, 7.4)
+        path.closeSubpath()
+        p.drawPath(path)
+
+    p.end()
+    pix.setDevicePixelRatio(scale)
+    return QIcon(pix)
+
+
+class SegmentedRail(QFrame):
+    """Hardware-style recessed segmented selector implementing the QComboBox data API."""
+
+    currentIndexChanged = Signal(int)
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("SegmentedRail")
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(3, 3, 3, 3)
+        self._layout.setSpacing(3)
+        self._items: list[tuple[QPushButton, Any]] = []
+        self._current_index: int = -1
+
+    def addItem(self, label: str, data: Any = None, tooltip: str = "") -> None:
+        idx = len(self._items)
+        btn = QPushButton(label, self)
+        btn.setProperty("class", "RailSegment")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        if tooltip:
+            btn.setToolTip(tooltip)
+        btn.clicked.connect(lambda _checked=False, i=idx: self.setCurrentIndex(i))
+        self._layout.addWidget(btn, 1)
+        self._items.append((btn, data))
+        if self._current_index < 0:
+            self._apply_active(0)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def findData(self, value: Any) -> int:
+        for i, (_btn, data) in enumerate(self._items):
+            if data == value:
+                return i
+        return -1
+
+    def currentData(self) -> Any:
+        if 0 <= self._current_index < len(self._items):
+            return self._items[self._current_index][1]
+        return None
+
+    def currentIndex(self) -> int:
+        return self._current_index
+
+    def _apply_active(self, idx: int) -> None:
+        self._current_index = idx
+        for i, (btn, _data) in enumerate(self._items):
+            btn.setProperty("active", "true" if i == idx else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def setCurrentIndex(self, idx: int) -> None:
+        if idx < 0 or idx >= len(self._items) or idx == self._current_index:
+            return
+        self._apply_active(idx)
+        if not self.signalsBlocked():
+            self.currentIndexChanged.emit(idx)
+
+
+class SignalDeckWidget(QFrame):
+    """Minimal obsidian live signal telemetry strip with optical link trace & real FPS sparkline."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setMinimumHeight(96)
+        self.setMaximumHeight(104)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._state: str = "Offline"
+        self._source_label: str = "iPhone"
+        self._link_label: str = "USB-C / Wi-Fi"
+        self._pipeline_label: str = "NVDEC · 4K HEVC"
+        self._fps: Optional[float] = None
+        self._audio_only: bool = False
+        self._fps_history: deque[float] = deque(maxlen=48)
+
+    def set_telemetry(
+        self,
+        *,
+        state: Optional[str] = None,
+        source_label: Optional[str] = None,
+        link_label: Optional[str] = None,
+        pipeline_label: Optional[str] = None,
+        audio_only: Optional[bool] = None,
+    ) -> None:
+        changed = False
+        if state is not None and state != self._state:
+            self._state = state
+            if state != "Connected":
+                self._fps = None
+                self._fps_history.clear()
+            changed = True
+        if source_label is not None and source_label != self._source_label:
+            self._source_label = source_label
+            changed = True
+        if link_label is not None and link_label != self._link_label:
+            self._link_label = link_label
+            changed = True
+        if pipeline_label is not None and pipeline_label != self._pipeline_label:
+            self._pipeline_label = pipeline_label
+            changed = True
+        if audio_only is not None and audio_only != self._audio_only:
+            self._audio_only = audio_only
+            changed = True
+        if changed:
+            self.update()
+
+    def push_fps(self, fps: float) -> None:
+        self._fps = float(fps)
+        self._fps_history.append(max(0.0, float(fps)))
+        self.update()
+
+    def paintEvent(self, _event: QPaintEvent) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        w = float(self.width())
+        h = float(self.height())
+        rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+
+        is_live = self._state == "Connected"
+        is_standby = self._state == "Waiting for iPhone..."
+        is_warn = self._state in ("Unlock iPhone & Trust", "Enable Developer Mode")
+
+        if is_live:
+            accent = QColor("#34D399")
+            border_c = QColor(52, 211, 153, 88)
+            status_txt = "ALAC LIVE" if self._audio_only else (
+                f"{self._fps:.1f} FPS" if self._fps is not None else "SIGNAL LOCK"
+            )
+            sub_txt = "Lossless audio stream" if self._audio_only else "Active mirror telemetry"
+        elif is_warn:
+            accent = QColor("#F59E0B")
+            border_c = QColor(245, 158, 11, 95)
+            status_txt = "ACTION NEEDED"
+            sub_txt = self._state
+        elif is_standby:
+            accent = QColor("#38BDF8")
+            border_c = QColor(56, 189, 248, 82)
+            status_txt = "STANDBY"
+            sub_txt = "Listening for iPhone signal"
+        else:
+            accent = QColor("#4B5568")
+            border_c = QColor("#1E2633")
+            status_txt = "OFFLINE"
+            sub_txt = "Press Start Receiver to arm signal path"
+
+        # Panel surface
+        bg_grad = QLinearGradient(0.0, 0.0, 0.0, h)
+        bg_grad.setColorAt(0.0, QColor("#121721"))
+        bg_grad.setColorAt(1.0, QColor("#0C1017"))
+        p.setBrush(QBrush(bg_grad))
+        p.setPen(QPen(border_c, 1.0))
+        p.drawRoundedRect(rect, 12.0, 12.0)
+
+        # Subtle top accent hairline (1px optical beam when armed or live)
+        if is_live or is_standby or is_warn:
+            beam_grad = QLinearGradient(20.0, 0.0, w - 20.0, 0.0)
+            beam_grad.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
+            beam_grad.setColorAt(0.5, QColor(accent.red(), accent.green(), accent.blue(), 145))
+            beam_grad.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
+            p.setPen(QPen(QBrush(beam_grad), 1.2))
+            p.drawLine(QPointF(20.0, 1.0), QPointF(w - 20.0, 1.0))
+
+        pad_x = 20.0
+        top_y = 26.0
+
+        mono_font = QFont("Cascadia Mono", 9)
+        mono_font.setWeight(QFont.Weight.DemiBold)
+        ui_font = QFont("Segoe UI Variable Text", 9)
+        ui_font.setWeight(QFont.Weight.Medium)
+        big_mono = QFont("Cascadia Mono", 13)
+        big_mono.setWeight(QFont.Weight.Bold)
+
+        # Left-to-right 3-node signal path (occupies left ~66% of deck)
+        path_right = max(320.0, w - 235.0)
+        nodes = [
+            (self._source_label, True),
+            (self._link_label, is_live or is_standby),
+            (self._pipeline_label, is_live),
+        ]
+
+        p.setFont(mono_font)
+        fm = p.fontMetrics()
+        pill_rects: list[QRectF] = []
+        avail_w = max(240.0, path_right - pad_x)
+        max_pill_w = max(84.0, (avail_w - 48.0) / 3.0)
+        pill_widths = [
+            min(max_pill_w, max(68.0, float(fm.horizontalAdvance(txt)) + 22.0))
+            for txt, _ in nodes
+        ]
+        gap = max(14.0, (avail_w - sum(pill_widths)) / 2.0)
+
+        cur_x = pad_x
+        for pw in pill_widths:
+            pill_rects.append(QRectF(cur_x, top_y - 12.0, pw, 24.0))
+            cur_x += pw + gap
+
+        # Connecting traces between nodes
+        line_color = QColor(accent.red(), accent.green(), accent.blue(), 170 if is_live else 100) if (is_live or is_standby) else QColor("#202938")
+        p.setPen(QPen(line_color, 1.2))
+        for i in range(len(pill_rects) - 1):
+            x1 = pill_rects[i].right() + 2.0
+            x2 = pill_rects[i + 1].left() - 2.0
+            if x2 > x1 + 4.0:
+                p.drawLine(QPointF(x1, top_y), QPointF(x2, top_y))
+                # Minimal directional chevron
+                p.drawLine(QPointF(x2 - 4.0, top_y - 3.0), QPointF(x2, top_y))
+                p.drawLine(QPointF(x2 - 4.0, top_y + 3.0), QPointF(x2, top_y))
+
+        # Draw node pills
+        for idx, ((label, active_node), pr) in enumerate(zip(nodes, pill_rects)):
+            p.setBrush(QColor("#141B27") if active_node and (is_live or is_standby) else QColor("#0E131B"))
+            p.setPen(
+                QPen(
+                    QColor(accent.red(), accent.green(), accent.blue(), 110)
+                    if (active_node and (is_live or is_standby))
+                    else QColor("#202938"),
+                    1.0,
+                )
+            )
+            p.drawRoundedRect(pr, 6.0, 6.0)
+            p.setPen(QColor("#E2E8F0") if (is_live or is_standby or idx == 0) else QColor("#7C889B"))
+            elided = fm.elidedText(label, Qt.TextElideMode.ElideRight, int(pr.width() - 12))
+            p.drawText(pr, Qt.AlignmentFlag.AlignCenter, elided)
+
+        # Bottom-left status caption
+        p.setFont(ui_font)
+        p.setPen(QColor("#7C889B"))
+        p.drawText(QRectF(pad_x, h - 34.0, path_right - pad_x, 20.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, sub_txt)
+
+        # Vertical hairline divider before live telemetry column
+        div_x = path_right + 16.0
+        p.setPen(QPen(QColor("#1D2533"), 1.0))
+        p.drawLine(QPointF(div_x, 14.0), QPointF(div_x, h - 14.0))
+
+        # Right column: live numeric readout + real FPS sparkline
+        right_x = div_x + 16.0
+        right_w = max(80.0, w - right_x - pad_x)
+
+        p.setFont(big_mono)
+        p.setPen(accent if (is_live or is_warn) else (QColor("#EEF2F7") if is_standby else QColor("#64748B")))
+        p.drawText(
+            QRectF(right_x, 13.0, right_w, 26.0),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+            status_txt,
+        )
+
+        # Sparkline area
+        spark_rect = QRectF(right_x, h - 38.0, right_w, 24.0)
+        p.setPen(QPen(QColor("#1D2634"), 1.0))
+        p.drawLine(
+            QPointF(spark_rect.left(), spark_rect.bottom()),
+            QPointF(spark_rect.right(), spark_rect.bottom()),
+        )
+
+        if is_live and len(self._fps_history) >= 2 and not self._audio_only:
+            samples = list(self._fps_history)
+            peak = max(65.0, max(samples) * 1.1)
+            step = spark_rect.width() / max(1, len(samples) - 1)
+            line_path = QPainterPath()
+            fill_path = QPainterPath()
+            for i, val in enumerate(samples):
+                sx = spark_rect.left() + i * step
+                ratio = max(0.0, min(1.0, val / peak))
+                sy = spark_rect.bottom() - ratio * (spark_rect.height() - 2.0)
+                if i == 0:
+                    line_path.moveTo(sx, sy)
+                    fill_path.moveTo(sx, spark_rect.bottom())
+                    fill_path.lineTo(sx, sy)
+                else:
+                    line_path.lineTo(sx, sy)
+                    fill_path.lineTo(sx, sy)
+            fill_path.lineTo(spark_rect.left() + (len(samples) - 1) * step, spark_rect.bottom())
+            fill_path.closeSubpath()
+
+            fill_grad = QLinearGradient(0.0, spark_rect.top(), 0.0, spark_rect.bottom())
+            fill_grad.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 56))
+            fill_grad.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(fill_grad))
+            p.drawPath(fill_path)
+
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(accent, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.drawPath(line_path)
+        else:
+            # Quiet flat telemetry baseline
+            mid_y = spark_rect.bottom() - 4.0
+            p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 65 if is_standby else 40), 1.2))
+            p.drawLine(QPointF(spark_rect.left(), mid_y), QPointF(spark_rect.right(), mid_y))
+
+        p.end()
 
 
 class BootstrapWorker(QThread):
@@ -728,7 +1188,7 @@ class BootstrapWorker(QThread):
         self.ffmpeg_ready.emit(find_ffmpeg())
         if self.isInterruptionRequested():
             return
-        self.ready.emit(exe, collect_diagnostics(include_profile=True), get_usb_direct_status())
+        self.ready.emit(exe, collect_diagnostics(include_profile=True), usb_status)
 
 
 class DiagnosticsWorker(QThread):
@@ -961,8 +1421,8 @@ class AirPlayReceiverWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle("PC AirPlay Studio")
-        self.setMinimumSize(640, 580)
-        self.resize(720, 640)
+        self.setMinimumSize(720, 600)
+        self.resize(900, 660)
 
         self._release_mutex_cb = release_mutex_cb
         self._enable_ipc = enable_ipc
@@ -1005,6 +1465,9 @@ class AirPlayReceiverWindow(QMainWindow):
         self._shutting_down = False
         self._stopping_worker = False
         self._restart_after_stop = False
+        self._worker_gen = 0
+        self._finalized_worker_gen = -1
+        self._discovery_gen = 0
         self._post_init_done = False
         self._last_seen_device: Optional[tuple[str, str]] = None
         self._last_cover_mtime: Optional[float] = None
@@ -1041,6 +1504,12 @@ class AirPlayReceiverWindow(QMainWindow):
         self._usb_poll_timer = QTimer(self)
         self._usb_poll_timer.setInterval(2500)
         self._usb_poll_timer.timeout.connect(self._poll_apple_usb_pill)
+
+        self._pending_log_lines: list[str] = []
+        self._log_flush_timer = QTimer(self)
+        self._log_flush_timer.setSingleShot(True)
+        self._log_flush_timer.setInterval(50)
+        self._log_flush_timer.timeout.connect(self._flush_pending_logs)
 
         self._build_ui()
         self._register_shortcuts()
@@ -1160,32 +1629,51 @@ class AirPlayReceiverWindow(QMainWindow):
         root.setObjectName("CentralRoot")
         self.setCentralWidget(root)
 
-        outer = QVBoxLayout(root)
-        outer.setContentsMargins(20, 16, 20, 16)
+        outer_wrap = QHBoxLayout(root)
+        outer_wrap.setContentsMargins(20, 16, 20, 16)
+        outer_wrap.setSpacing(0)
+        outer_wrap.addStretch(0)
+
+        deck = QWidget()
+        deck.setObjectName("DeckContainer")
+        deck.setMaximumWidth(960)
+        deck.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        outer_wrap.addWidget(deck, 1)
+        outer_wrap.addStretch(0)
+
+        outer = QVBoxLayout(deck)
+        outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(12)
 
         # Always-Visible Hero Control Bar
         hero_card = QFrame()
-        hero_card.setProperty("class", "Card")
+        hero_card.setObjectName("HeroCard")
         hero_layout = QVBoxLayout(hero_card)
-        hero_layout.setContentsMargins(20, 16, 20, 16)
+        hero_layout.setContentsMargins(20, 14, 20, 14)
         hero_layout.setSpacing(12)
 
         top_row = QHBoxLayout()
         top_row.setSpacing(8)
         title_col = QVBoxLayout()
-        title_col.setSpacing(4)
+        title_col.setSpacing(2)
         title_lbl = QLabel("PC AirPlay Studio")
         title_lbl.setObjectName("Wordmark")
-        self.subtitle_lbl = QLabel("iPhone screen mirroring and lossless audio over USB-C or Wi-Fi")
+        self.subtitle_lbl = QLabel("iPhone optical mirror & lossless ALAC deck")
         self.subtitle_lbl.setProperty("class", "Muted")
         title_col.addWidget(title_lbl)
         title_col.addWidget(self.subtitle_lbl)
         top_row.addLayout(title_col, 1)
 
-        self.status_pill = StatusTally("Offline", dot_color="#5C5C62", mono=True)
+        self.status_pill = StatusTally("Offline", dot_color="#5B6577", mono=True)
         self._apply_status_pill("Offline")
         top_row.addWidget(self.status_pill)
+
+        self.usb_pill = StatusTally("USB-C checking", dot_color="#5B6577", mono=True)
+        self.usb_pill.setToolTip(
+            "Plug your iPhone in via USB-C and turn on Settings -> Personal Hotspot (USB Only) for wired streaming"
+        )
+        self._style_usb_pill(False, "USB-C checking")
+        top_row.addWidget(self.usb_pill)
 
         self.tray_btn = QPushButton("Hide")
         self.tray_btn.setProperty("class", "QuietBtn")
@@ -1201,89 +1689,98 @@ class AirPlayReceiverWindow(QMainWindow):
         hero_layout.addLayout(top_row)
 
         action_row = QHBoxLayout()
-        action_row.setSpacing(8)
-        self.transport_combo = QComboBox()
+        action_row.setSpacing(10)
+        short_transport_labels = {
+            "usb_direct": "USB Direct",
+            "auto": "Auto",
+            "usb": "USB-C",
+            "wifi": "Wi-Fi",
+        }
+        self.transport_combo = SegmentedRail()
         for key, label in TRANSPORT_MODES.items():
-            self.transport_combo.addItem(label, key)
+            self.transport_combo.addItem(short_transport_labels.get(key, label), key, tooltip=label)
         self.transport_combo.currentIndexChanged.connect(self._on_transport_changed)
-
-        self.usb_pill = StatusTally("USB-C checking", dot_color="#5C5C62", mono=True)
-        self.usb_pill.setToolTip(
-            "Plug your iPhone in via USB-C and turn on Settings -> Personal Hotspot (USB Only) for wired streaming"
-        )
-        self._style_usb_pill(False, "USB-C checking")
 
         self.toggle_btn = QPushButton("Start Receiver")
         self.toggle_btn.setObjectName("PrimaryStart")
-        self.toggle_btn.setMinimumWidth(152)
+        self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_btn.setMinimumWidth(156)
         self.toggle_btn.setToolTip("Start or stop the receiver (Ctrl+Enter)")
         self.toggle_btn.clicked.connect(self._toggle_server)
 
         action_row.addWidget(self.transport_combo, 1)
-        action_row.addWidget(self.usb_pill)
         action_row.addWidget(self.toggle_btn)
         hero_layout.addLayout(action_row)
 
         outer.addWidget(hero_card)
 
-        # Clean 3-Tab Workspace
+        # Clean 3-Tab Workspace (&& escapes Qt mnemonic underline)
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_home_tab(), "Home")
-        self.tabs.addTab(self._build_settings_tab(), "Video & Security")
-        self.tabs.addTab(self._build_diagnostics_tab(), "Diagnostics & Log")
+        self.tabs.addTab(self._build_settings_tab(), "Video && Access")
+        self.tabs.addTab(self._build_diagnostics_tab(), "Diagnostics")
         outer.addWidget(self.tabs, 1)
 
     def _build_home_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 12, 0, 0)
+        layout.setContentsMargins(0, 10, 0, 0)
         layout.setSpacing(12)
 
-        # Quick Setup & Mode Picker Card
+        # Centerpiece: Live Optical Signal Telemetry Deck
+        self.signal_deck = SignalDeckWidget()
+        layout.addWidget(self.signal_deck)
+
+        # Two-Column Command Deck (Left: Receiver & Mode | Right: Capture Deck)
+        split_row = QHBoxLayout()
+        split_row.setSpacing(12)
+
+        # Left Card: Receiver & Quick Mode
         setup_card = QFrame()
         setup_card.setProperty("class", "Card")
         setup_layout = QVBoxLayout(setup_card)
-        setup_layout.setContentsMargins(20, 16, 20, 16)
+        setup_layout.setContentsMargins(18, 16, 18, 16)
         setup_layout.setSpacing(12)
 
-        name_row = QHBoxLayout()
-        name_row.setSpacing(12)
-        name_lbl = QLabel("AirPlay Name")
+        name_hdr = QHBoxLayout()
+        name_lbl = QLabel("Receiver")
         name_lbl.setProperty("class", "SectionTitle")
-        self.name_input = QLineEdit("PC AirPlay Studio")
-        self.name_input.setPlaceholderText("Receiver name")
-        self.name_input.editingFinished.connect(self._persist_ui_settings)
-        name_row.addWidget(name_lbl)
-        name_row.addWidget(self.name_input, 1)
-        setup_layout.addLayout(name_row)
-
-        mode_hdr = QHBoxLayout()
-        mode_lbl = QLabel("Quick Mode")
-        mode_lbl.setProperty("class", "SectionTitle")
         self.decoder_badge = QLabel("NVDEC 0-Delay · 4K HEVC")
         self.decoder_badge.setStyleSheet(
-            "background-color: #141415; color: #A1A1A6; border: 1px solid rgba(237, 237, 237, 20); "
-            'border-radius: 6px; padding: 4px 8px; font-family: "Cascadia Mono", "Consolas", monospace; '
-            "font-size: 12px; font-weight: 500;"
+            "background-color: #0D1117; color: #94A3B8; border: 1px solid #1E2633; "
+            'border-radius: 6px; padding: 3px 8px; font-family: "Cascadia Mono", "Consolas", monospace; '
+            "font-size: 11px; font-weight: 500;"
         )
-        mode_hdr.addWidget(mode_lbl)
-        mode_hdr.addStretch()
-        mode_hdr.addWidget(self.decoder_badge)
-        setup_layout.addLayout(mode_hdr)
+        name_hdr.addWidget(name_lbl)
+        name_hdr.addStretch()
+        name_hdr.addWidget(self.decoder_badge)
+        setup_layout.addLayout(name_hdr)
+
+        self.name_input = QLineEdit("PC AirPlay Studio")
+        self.name_input.setPlaceholderText("AirPlay receiver name")
+        self.name_input.editingFinished.connect(self._persist_ui_settings)
+        setup_layout.addWidget(self.name_input)
+
+        mode_lbl = QLabel("Profile")
+        mode_lbl.setProperty("class", "Muted")
+        setup_layout.addWidget(mode_lbl)
 
         mode_row = QHBoxLayout()
         mode_row.setSpacing(8)
 
-        self.mode_ultra_btn = QPushButton("Low Latency\nGaming and live")
+        self.mode_ultra_btn = QPushButton("Low Latency\nGaming / live")
         self.mode_ultra_btn.setProperty("class", "ModeBtn")
+        self.mode_ultra_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mode_ultra_btn.clicked.connect(lambda: self._select_quick_mode("ultra"))
 
         self.mode_balanced_btn = QPushButton("Balanced\nSmooth 60 FPS")
         self.mode_balanced_btn.setProperty("class", "ModeBtn")
+        self.mode_balanced_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mode_balanced_btn.clicked.connect(lambda: self._select_quick_mode("balanced"))
 
         self.mode_music_btn = QPushButton("Audio Only\nLossless ALAC")
         self.mode_music_btn.setProperty("class", "ModeBtn")
+        self.mode_music_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mode_music_btn.clicked.connect(lambda: self._select_quick_mode("music"))
 
         mode_row.addWidget(self.mode_ultra_btn, 1)
@@ -1298,7 +1795,7 @@ class AirPlayReceiverWindow(QMainWindow):
         self.usb_direct_note.setVisible(False)
         self.usb_direct_note.setWordWrap(True)
         self.usb_direct_note.setStyleSheet(
-            "background-color: #141415; color: #A1A1A6; border: 1px solid rgba(76, 195, 138, 72); "
+            "background-color: #0D1418; color: #94A3B8; border: 1px solid rgba(52, 211, 153, 80); "
             "border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 400;"
         )
         setup_layout.addWidget(self.usb_direct_note)
@@ -1308,39 +1805,144 @@ class AirPlayReceiverWindow(QMainWindow):
         self.pin_badge.setVisible(False)
         self.pin_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.pin_badge.setStyleSheet(
-            "background-color: #141415; color: #E5A93B; border: 1px solid rgba(229, 169, 59, 90); "
+            "background-color: #16120B; color: #F59E0B; border: 1px solid rgba(245, 158, 11, 105); "
             'border-radius: 8px; padding: 8px 16px; font-family: "Cascadia Mono", "Consolas", monospace; '
             "font-weight: 600; font-size: 14px;"
         )
         setup_layout.addWidget(self.pin_badge)
+        setup_layout.addStretch()
 
-        layout.addWidget(setup_card)
+        # Right Card: Capture & Display Deck
+        capture_card = QFrame()
+        capture_card.setProperty("class", "Card")
+        cap_layout = QVBoxLayout(capture_card)
+        cap_layout.setContentsMargins(18, 16, 18, 16)
+        cap_layout.setSpacing(12)
+
+        cap_hdr = QHBoxLayout()
+        cap_title = QLabel("Capture & Display")
+        cap_title.setProperty("class", "SectionTitle")
+        self.capture_hint_lbl = QLabel("F11 · Ctrl+S · Ctrl+R")
+        self.capture_hint_lbl.setStyleSheet(
+            'font-family: "Cascadia Mono", "Consolas", monospace; font-size: 11px; color: #64748B;'
+        )
+        self.record_timer_lbl = StatusTally("REC 00:00", dot_color="#F43F5E", mono=True)
+        self.record_timer_lbl.set_state(
+            "#F43F5E",
+            "REC 00:00",
+            text_color="#FDA4AF",
+            border_color="rgba(244, 63, 94, 110)",
+        )
+        self.record_timer_lbl.setVisible(False)
+        cap_hdr.addWidget(cap_title)
+        cap_hdr.addStretch()
+        cap_hdr.addWidget(self.capture_hint_lbl)
+        cap_hdr.addWidget(self.record_timer_lbl)
+        cap_layout.addLayout(cap_hdr)
+
+        cap_grid = QGridLayout()
+        cap_grid.setHorizontalSpacing(8)
+        cap_grid.setVerticalSpacing(8)
+
+        self.screenshot_btn = QPushButton(" Screenshot")
+        self.screenshot_btn.setProperty("class", "DeckBtn")
+        self.screenshot_btn.setIcon(_make_vector_icon("camera", "#CBD5E1"))
+        self.screenshot_btn.setIconSize(QSize(15, 15))
+        self.screenshot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.screenshot_btn.setToolTip(
+            "Grab an occlusion-free native stream frame (Silent USB Direct) or window PNG (AirPlay) (Ctrl+S)"
+        )
+        self.screenshot_btn.clicked.connect(self._take_screenshot)
+
+        self.record_btn = QPushButton(" Record MP4")
+        self.record_btn.setProperty("class", "DeckBtn")
+        self.record_btn.setIcon(_make_vector_icon("record", "#F43F5E"))
+        self.record_btn.setIconSize(QSize(15, 15))
+        self.record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.record_btn.setToolTip(
+            "Start or stop MP4 recording — zero-CPU direct HEVC copy in Silent USB Direct, GPU NVENC in AirPlay (Ctrl+R)"
+        )
+        self.record_btn.clicked.connect(self._toggle_recording)
+
+        self.replay_btn = QPushButton(" Save Replay (20s)")
+        self.replay_btn.setProperty("class", "DeckBtn")
+        self.replay_btn.setIcon(_make_vector_icon("replay", "#38BDF8"))
+        self.replay_btn.setIconSize(QSize(15, 15))
+        self.replay_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.replay_btn.setToolTip(
+            "Save the last 20 seconds of Silent USB Direct video + audio instantaneously with zero re-encoding (Ctrl+Shift+R)"
+        )
+        self.replay_btn.setEnabled(False)
+        self.replay_btn.clicked.connect(self._save_instant_replay)
+
+        self.fullscreen_btn = QPushButton(" Fullscreen (F11)")
+        self.fullscreen_btn.setProperty("class", "DeckBtn")
+        self.fullscreen_btn.setIcon(_make_vector_icon("fullscreen", "#CBD5E1"))
+        self.fullscreen_btn.setIconSize(QSize(15, 15))
+        self.fullscreen_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fullscreen_btn.setToolTip(
+            "Toggle borderless fullscreen on the mirrored iPhone window (F11, Esc to exit)"
+        )
+        self.fullscreen_btn.clicked.connect(self._toggle_mirror_fullscreen)
+
+        self.usb_snap_btn = QPushButton(" USB Snapshot")
+        self.usb_snap_btn.setProperty("class", "DeckBtn")
+        self.usb_snap_btn.setIcon(_make_vector_icon("usb", "#94A3B8"))
+        self.usb_snap_btn.setIconSize(QSize(15, 15))
+        self.usb_snap_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.usb_snap_btn.setToolTip(
+            "Grab a raw PNG directly from your plugged-in iPhone over USB without starting screen mirroring (Ctrl+Shift+S)"
+        )
+        self.usb_snap_btn.clicked.connect(self._take_usb_silent_snapshot)
+
+        self.open_captures_btn = QPushButton(" Open Captures")
+        self.open_captures_btn.setProperty("class", "DeckBtn")
+        self.open_captures_btn.setIcon(_make_vector_icon("folder", "#94A3B8"))
+        self.open_captures_btn.setIconSize(QSize(15, 15))
+        self.open_captures_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_captures_btn.setToolTip("Open the captures folder (Ctrl+O)")
+        self.open_captures_btn.clicked.connect(self._open_captures_folder)
+
+        cap_grid.addWidget(self.screenshot_btn, 0, 0)
+        cap_grid.addWidget(self.record_btn, 0, 1)
+        cap_grid.addWidget(self.replay_btn, 1, 0)
+        cap_grid.addWidget(self.fullscreen_btn, 1, 1)
+        cap_grid.addWidget(self.usb_snap_btn, 2, 0)
+        cap_grid.addWidget(self.open_captures_btn, 2, 1)
+        cap_grid.setColumnStretch(0, 1)
+        cap_grid.setColumnStretch(1, 1)
+        cap_layout.addLayout(cap_grid)
+        cap_layout.addStretch()
+
+        split_row.addWidget(setup_card, 11)
+        split_row.addWidget(capture_card, 10)
+        layout.addLayout(split_row)
 
         # Now Playing Card (shown when Apple Music Audio-Only mode is active)
         self.now_playing_card = QFrame()
         self.now_playing_card.setProperty("class", "Card")
         self.now_playing_card.setVisible(False)
         np_layout = QHBoxLayout(self.now_playing_card)
-        np_layout.setContentsMargins(20, 16, 20, 16)
+        np_layout.setContentsMargins(18, 14, 18, 14)
         np_layout.setSpacing(16)
 
         self.cover_art_lbl = QLabel("ALAC")
         self.cover_art_lbl.setFixedSize(80, 80)
         self.cover_art_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.cover_art_lbl.setStyleSheet(
-            "background-color: #141415; border: 1px solid rgba(237, 237, 237, 20); border-radius: 8px; "
-            'color: #85858B; font-family: "Cascadia Mono", "Consolas", monospace; font-weight: 500; font-size: 12px;'
+            "background-color: #0D1117; border: 1px solid #1E2633; border-radius: 8px; "
+            'color: #7C889B; font-family: "Cascadia Mono", "Consolas", monospace; font-weight: 500; font-size: 12px;'
         )
         np_layout.addWidget(self.cover_art_lbl)
 
         np_meta = QVBoxLayout()
         np_meta.setSpacing(4)
         np_hdr = QLabel("Lossless ALAC")
-        np_hdr.setStyleSheet("color: #4CC38A; font-size: 12px; font-weight: 500;")
+        np_hdr.setStyleSheet("color: #34D399; font-size: 12px; font-weight: 600;")
         self.track_title_lbl = QLabel("No track playing")
-        self.track_title_lbl.setStyleSheet("color: #EDEDED; font-size: 14px; font-weight: 600;")
+        self.track_title_lbl.setStyleSheet("color: #F8FAFC; font-size: 14px; font-weight: 600;")
         self.track_artist_lbl = QLabel("—")
-        self.track_artist_lbl.setStyleSheet("color: #A1A1A6; font-size: 13px;")
+        self.track_artist_lbl.setStyleSheet("color: #94A3B8; font-size: 13px;")
         self.track_album_lbl = QLabel("—")
         self.track_album_lbl.setProperty("class", "Muted")
 
@@ -1352,103 +1954,28 @@ class AirPlayReceiverWindow(QMainWindow):
         np_layout.addLayout(np_meta, 1)
         layout.addWidget(self.now_playing_card)
 
-        # Capture Bar Card
-        capture_card = QFrame()
-        capture_card.setProperty("class", "Card")
-        cap_layout = QVBoxLayout(capture_card)
-        cap_layout.setContentsMargins(20, 16, 20, 16)
-        cap_layout.setSpacing(12)
-
-        cap_hdr = QHBoxLayout()
-        cap_title = QLabel("Capture")
-        cap_title.setProperty("class", "SectionTitle")
-        self.capture_hint_lbl = QLabel("F11 · Ctrl+S · Ctrl+Shift+S · Ctrl+R · Ctrl+Shift+R")
-        self.capture_hint_lbl.setStyleSheet(
-            'font-family: "Cascadia Mono", "Consolas", monospace; font-size: 11px; color: #85858B;'
-        )
-        self.record_timer_lbl = StatusTally("REC 00:00", dot_color="#E5484D", mono=True)
-        self.record_timer_lbl.set_state(
-            "#E5484D",
-            "REC 00:00",
-            text_color="#F2A3A6",
-            border_color="rgba(229, 72, 77, 90)",
-        )
-        self.record_timer_lbl.setVisible(False)
-        cap_hdr.addWidget(cap_title)
-        cap_hdr.addStretch()
-        cap_hdr.addWidget(self.capture_hint_lbl)
-        cap_hdr.addWidget(self.record_timer_lbl)
-        cap_layout.addLayout(cap_hdr)
-
-        cap_btns = QHBoxLayout()
-        cap_btns.setSpacing(8)
-        self.screenshot_btn = QPushButton("Screenshot")
-        self.screenshot_btn.setToolTip(
-            "Grab an occlusion-free native stream frame (Silent USB Direct) or window PNG (AirPlay) (Ctrl+S)"
-        )
-        self.screenshot_btn.clicked.connect(self._take_screenshot)
-
-        self.record_btn = QPushButton("Record MP4")
-        self.record_btn.setToolTip(
-            "Start or stop MP4 recording — zero-CPU direct HEVC copy in Silent USB Direct, GPU NVENC in AirPlay (Ctrl+R)"
-        )
-        self.record_btn.clicked.connect(self._toggle_recording)
-
-        self.replay_btn = QPushButton("Save Replay (20s)")
-        self.replay_btn.setToolTip(
-            "Save the last 20 seconds of Silent USB Direct video + audio instantaneously with zero re-encoding (Ctrl+Shift+R)"
-        )
-        self.replay_btn.setEnabled(False)
-        self.replay_btn.clicked.connect(self._save_instant_replay)
-
-        cap_btns.addWidget(self.screenshot_btn, 1)
-        cap_btns.addWidget(self.record_btn, 1)
-        cap_btns.addWidget(self.replay_btn, 1)
-        cap_layout.addLayout(cap_btns)
-
-        cap_btns_row2 = QHBoxLayout()
-        cap_btns_row2.setSpacing(8)
-        self.fullscreen_btn = QPushButton("Fullscreen (F11)")
-        self.fullscreen_btn.setToolTip(
-            "Toggle borderless fullscreen on the mirrored iPhone window (F11, Esc to exit)"
-        )
-        self.fullscreen_btn.clicked.connect(self._toggle_mirror_fullscreen)
-
-        self.usb_snap_btn = QPushButton("USB Snapshot")
-        self.usb_snap_btn.setToolTip(
-            "Grab a raw PNG directly from your plugged-in iPhone over USB without starting screen mirroring (Ctrl+Shift+S)"
-        )
-        self.usb_snap_btn.clicked.connect(self._take_usb_silent_snapshot)
-
-        self.open_captures_btn = QPushButton("Open Folder")
-        self.open_captures_btn.setProperty("class", "QuietBtn")
-        self.open_captures_btn.setToolTip("Open the captures folder (Ctrl+O)")
-        self.open_captures_btn.clicked.connect(self._open_captures_folder)
-
-        cap_btns_row2.addWidget(self.fullscreen_btn, 1)
-        cap_btns_row2.addWidget(self.usb_snap_btn, 1)
-        cap_btns_row2.addWidget(self.open_captures_btn)
-        cap_layout.addLayout(cap_btns_row2)
-        layout.addWidget(capture_card)
-
         # Quick Connection Health Strip
         health_card = QFrame()
         health_card.setProperty("class", "Card")
         health_layout = QHBoxLayout(health_card)
-        health_layout.setContentsMargins(20, 12, 20, 12)
+        health_layout.setContentsMargins(18, 10, 18, 10)
         health_layout.setSpacing(8)
 
         self.home_health_lbl = QLabel("Checking network and Bonjour")
         self.home_health_lbl.setProperty("class", "Muted")
         self.home_health_lbl.setWordWrap(True)
 
-        self.home_boost_btn = QPushButton("Boost Discovery")
+        self.home_boost_btn = QPushButton(" Boost Discovery")
+        self.home_boost_btn.setIcon(_make_vector_icon("bolt", "#38BDF8", size=14))
+        self.home_boost_btn.setIconSize(QSize(14, 14))
+        self.home_boost_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.home_boost_btn.setToolTip("Broadcast fresh mDNS announcements on active links (Ctrl+B)")
         self.home_boost_btn.setEnabled(False)
         self.home_boost_btn.clicked.connect(self._boost_discovery)
 
         self.home_refresh_btn = QPushButton("Refresh")
         self.home_refresh_btn.setProperty("class", "QuietBtn")
+        self.home_refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.home_refresh_btn.clicked.connect(self._refresh_diagnostics)
 
         health_layout.addWidget(self.home_health_lbl, 1)
@@ -1622,7 +2149,7 @@ class AirPlayReceiverWindow(QMainWindow):
         self.refresh_diag_btn = QPushButton("Refresh")
         self.refresh_diag_btn.setProperty("class", "QuietBtn")
         self.refresh_diag_btn.clicked.connect(self._refresh_diagnostics)
-        self.fix_doctor_btn = QPushButton("Fix Firewall & mDNS")
+        self.fix_doctor_btn = QPushButton("Fix Firewall && mDNS")
         self.fix_doctor_btn.clicked.connect(self._run_doctor_fix)
 
         doc_hdr.addWidget(doc_title)
@@ -1857,13 +2384,9 @@ class AirPlayReceiverWindow(QMainWindow):
             self._update_usb_pill(self._last_usb_link)
             return
         if transport in ("auto", "usb"):
-            if self._usb_link_poll_worker and self._usb_link_poll_worker.isRunning():
-                return
-            worker = UsbLinkPollWorker(self)
-            self._usb_link_poll_worker = worker
-            self._attach_worker_cleanup("_usb_link_poll_worker", worker)
-            worker.snapshot_ready.connect(self._on_usb_link_polled)
-            worker.start()
+            from network_doctor import get_fast_network_snapshot
+
+            self._on_usb_link_polled(get_fast_network_snapshot())
 
     @staticmethod
     def _compute_airplay_ips(transport: str, snap: Any) -> list[str]:
@@ -2130,40 +2653,52 @@ class AirPlayReceiverWindow(QMainWindow):
     def _update_decoder_badge(self, software_fallback: bool = False) -> None:
         is_direct = str(self.transport_combo.currentData() or "auto") == "usb_direct"
         if self.audio_only_checkbox.isChecked() and not is_direct:
-            self.decoder_badge.setText("Lossless ALAC Audio")
+            badge_txt = "Lossless ALAC"
+            self.decoder_badge.setText(badge_txt)
             self.decoder_badge.setStyleSheet(
-                "background-color: #141415; color: #4CC38A; border: 1px solid rgba(76, 195, 138, 72); "
-                'border-radius: 6px; padding: 4px 8px; font-family: "Cascadia Mono", "Consolas", monospace; '
-                "font-size: 12px; font-weight: 500;"
+                "background-color: #0D1117; color: #34D399; border: 1px solid rgba(52, 211, 153, 85); "
+                'border-radius: 6px; padding: 3px 8px; font-family: "Cascadia Mono", "Consolas", monospace; '
+                "font-size: 11px; font-weight: 500;"
             )
+            if hasattr(self, "signal_deck"):
+                self.signal_deck.set_telemetry(pipeline_label=badge_txt, audio_only=True)
             return
         if software_fallback:
-            self.decoder_badge.setText("Software Decode (avdec)")
+            badge_txt = "SW Decode (avdec)"
+            self.decoder_badge.setText(badge_txt)
             self.decoder_badge.setStyleSheet(
-                "background-color: #141415; color: #E5A93B; border: 1px solid rgba(229, 169, 59, 76); "
-                'border-radius: 6px; padding: 4px 8px; font-family: "Cascadia Mono", "Consolas", monospace; '
-                "font-size: 12px; font-weight: 500;"
+                "background-color: #0D1117; color: #F59E0B; border: 1px solid rgba(245, 158, 11, 90); "
+                'border-radius: 6px; padding: 3px 8px; font-family: "Cascadia Mono", "Consolas", monospace; '
+                "font-size: 11px; font-weight: 500;"
             )
+            if hasattr(self, "signal_deck"):
+                self.signal_deck.set_telemetry(pipeline_label=badge_txt, audio_only=False)
             return
         dec_key = str(self.decoder_combo.currentData() or "nvdec")
         res_key = str(self.resolution_combo.currentData() or "4k_supersampled")
-        dec_short = {"nvdec": "NVDEC 0-Delay", "d3d11": "D3D11 HW", "auto": "Auto HW"}.get(dec_key, "HW")
+        dec_short = {"nvdec": "NVDEC", "d3d11": "D3D11", "auto": "Auto HW"}.get(dec_key, "HW")
         if is_direct:
-            self.decoder_badge.setText(f"{dec_short} · USB Direct HEVC")
+            badge_txt = f"{dec_short} · USB HEVC"
+            self.decoder_badge.setText(badge_txt)
             self.decoder_badge.setStyleSheet(
-                "background-color: #141415; color: #4CC38A; border: 1px solid rgba(76, 195, 138, 72); "
-                'border-radius: 6px; padding: 4px 8px; font-family: "Cascadia Mono", "Consolas", monospace; '
-                "font-size: 12px; font-weight: 500;"
+                "background-color: #0D1117; color: #34D399; border: 1px solid rgba(52, 211, 153, 85); "
+                'border-radius: 6px; padding: 3px 8px; font-family: "Cascadia Mono", "Consolas", monospace; '
+                "font-size: 11px; font-weight: 500;"
             )
+            if hasattr(self, "signal_deck"):
+                self.signal_deck.set_telemetry(pipeline_label=badge_txt, audio_only=False)
             return
-        res_short = {"4k_supersampled": "4K->1080p", "1440p_crisp": "1440p", "1080p_native": "1080p"}.get(res_key, "1080p")
+        res_short = {"4k_supersampled": "4K", "1440p_crisp": "1440p", "1080p_native": "1080p"}.get(res_key, "1080p")
         codec = "HEVC" if self.h265_checkbox.isChecked() else "H.264"
-        self.decoder_badge.setText(f"{dec_short} · {res_short} {codec}")
+        badge_txt = f"{dec_short} · {res_short} {codec}"
+        self.decoder_badge.setText(badge_txt)
         self.decoder_badge.setStyleSheet(
-            "background-color: #141415; color: #A1A1A6; border: 1px solid rgba(237, 237, 237, 20); "
-            'border-radius: 6px; padding: 4px 8px; font-family: "Cascadia Mono", "Consolas", monospace; '
-            "font-size: 12px; font-weight: 500;"
+            "background-color: #0D1117; color: #94A3B8; border: 1px solid #1E2633; "
+            'border-radius: 6px; padding: 3px 8px; font-family: "Cascadia Mono", "Consolas", monospace; '
+            "font-size: 11px; font-weight: 500;"
         )
+        if hasattr(self, "signal_deck"):
+            self.signal_deck.set_telemetry(pipeline_label=badge_txt, audio_only=False)
 
     # ── Now Playing (ALAC) ────────────────────────────────────────────────────
 
@@ -2235,6 +2770,8 @@ class AirPlayReceiverWindow(QMainWindow):
         status_tag = "Trusted" if dev_id in trusted_ids else "Untrusted"
         self.last_device_lbl.setText(f"Last device: {label} ({dev_id}) · {status_tag}")
         self.trust_btn.setEnabled(dev_id not in trusted_ids)
+        if hasattr(self, "signal_deck") and label:
+            self.signal_deck.set_telemetry(source_label=label)
 
     def _trust_current_device(self) -> None:
         if not self._last_seen_device:
@@ -2285,22 +2822,16 @@ class AirPlayReceiverWindow(QMainWindow):
             sock = self._ipc_server.nextPendingConnection()
             if sock is None:
                 continue
-            should_quit = False
             try:
                 sock.waitForReadyRead(200)
                 cmd = bytes(sock.readAll()).decode("utf-8", errors="ignore").strip().upper()
-                if cmd == "QUIT":
-                    should_quit = True
-                else:
+                if cmd in ("", "SHOW"):
                     self._bring_to_front()
             except Exception:
                 pass
             finally:
                 sock.disconnectFromServer()
                 sock.deleteLater()
-            if should_quit:
-                self._quit_app()
-                break
 
     def _bring_to_front(self) -> None:
         self.showNormal()
@@ -2329,24 +2860,48 @@ class AirPlayReceiverWindow(QMainWindow):
             self._bring_to_front()
 
     def _append_log(self, text: str) -> None:
-        if not self._shutting_down:
-            self.log_view.appendPlainText(text)
+        if self._shutting_down:
+            return
+        self._pending_log_lines.append(text)
+        if not self._log_flush_timer.isActive():
+            self._log_flush_timer.start()
+
+    def _flush_pending_logs(self) -> None:
+        if self._shutting_down or not self._pending_log_lines:
+            self._pending_log_lines.clear()
+            return
+        batch = "\n".join(self._pending_log_lines)
+        self._pending_log_lines.clear()
+        self.log_view.appendPlainText(batch)
 
     def _style_usb_pill(self, connected: bool, text: str) -> None:
         if connected:
             self.usb_pill.set_state(
-                "#4CC38A",
+                "#34D399",
                 text,
-                text_color="#EDEDED",
-                border_color="rgba(76, 195, 138, 76)",
+                text_color="#EEF2F7",
+                border_color="rgba(52, 211, 153, 85)",
             )
         else:
             self.usb_pill.set_state(
-                "#5C5C62",
+                "#5B6577",
                 text,
-                text_color="#85858B",
-                border_color="rgba(237, 237, 237, 20)",
+                text_color="#7C889B",
+                border_color="#1E2633",
             )
+        if hasattr(self, "signal_deck"):
+            transport = str(self.transport_combo.currentData() or "auto")
+            if transport == "usb_direct":
+                link_lbl = "USB Direct" if connected else "USB Direct (plug in)"
+            elif transport == "wifi":
+                link_lbl = f"Wi-Fi · {self._active_ip}" if self._active_ip else "Wi-Fi LAN"
+            elif connected:
+                link_lbl = text
+            elif transport == "usb":
+                link_lbl = "USB-C (unplugged)"
+            else:
+                link_lbl = f"Wi-Fi · {self._active_ip}" if self._active_ip else "Auto (USB-C / Wi-Fi)"
+            self.signal_deck.set_telemetry(link_label=link_lbl)
 
     def _update_usb_pill(self, usb: Optional[UsbLinkInfo]) -> None:
         self._last_usb_link = usb
@@ -2376,39 +2931,46 @@ class AirPlayReceiverWindow(QMainWindow):
 
     def _apply_status_pill(self, state: str, fps: Optional[float] = None) -> None:
         self._server_state = state
+        is_audio_only = bool(
+            hasattr(self, "audio_only_checkbox")
+            and self.audio_only_checkbox.isChecked()
+            and self._active_transport != "usb_direct"
+        )
         if state == "Offline":
             self.status_pill.set_state(
-                "#5C5C62",
+                "#5B6577",
                 "Offline",
-                text_color="#85858B",
-                border_color="rgba(237, 237, 237, 20)",
+                text_color="#7C889B",
+                border_color="#1E2633",
             )
         elif state == "Waiting for iPhone...":
             self.status_pill.set_state(
-                "#A1A1A6",
+                "#38BDF8",
                 "Standby",
-                text_color="#EDEDED",
-                border_color="rgba(237, 237, 237, 45)",
+                text_color="#E2E8F0",
+                border_color="rgba(56, 189, 248, 85)",
             )
         elif state in ("Unlock iPhone & Trust", "Enable Developer Mode"):
             label = "Trust required" if state == "Unlock iPhone & Trust" else "Dev Mode off"
             self.status_pill.set_state(
-                "#E5A93B",
+                "#F59E0B",
                 label,
-                text_color="#E5A93B",
-                border_color="rgba(229, 169, 59, 90)",
+                text_color="#F59E0B",
+                border_color="rgba(245, 158, 11, 100)",
             )
         else:
-            if self.audio_only_checkbox.isChecked() and self._active_transport != "usb_direct":
+            if is_audio_only:
                 suffix = "ALAC"
             else:
                 suffix = f"{fps:.0f} FPS" if fps is not None else "Signal"
             self.status_pill.set_state(
-                "#4CC38A",
+                "#34D399",
                 f"Live · {suffix}",
-                text_color="#EDEDED",
-                border_color="rgba(76, 195, 138, 76)",
+                text_color="#EEF2F7",
+                border_color="rgba(52, 211, 153, 95)",
             )
+        if hasattr(self, "signal_deck"):
+            self.signal_deck.set_telemetry(state=state, audio_only=is_audio_only)
 
     def _set_controls_locked(self, running: bool) -> None:
         audio_only = self._is_airplay_audio_only()
@@ -2702,6 +3264,8 @@ class AirPlayReceiverWindow(QMainWindow):
                 allowed_device_ids=usb_trusted_ids,
             )
             worker = UsbQuickTimeWorker(qcfg, self)
+            self._worker_gen += 1
+            self._restart_after_stop = False
             self._worker = worker
             self._attach_worker_cleanup("_worker", worker)
             worker.log_line.connect(self._append_log)
@@ -2819,6 +3383,8 @@ class AirPlayReceiverWindow(QMainWindow):
         )
 
         worker = UxPlayWorker(cfg, self)
+        self._worker_gen += 1
+        self._restart_after_stop = False
         self._worker = worker
         self._attach_worker_cleanup("_worker", worker)
         worker.log_line.connect(self._append_log)
@@ -2887,6 +3453,7 @@ class AirPlayReceiverWindow(QMainWindow):
             self._on_ble_beacon_status("Off")
             return
 
+        self._discovery_gen += 1
         self._ensure_mdns_booster().start(
             self._active_receiver_name,
             ips,
@@ -2913,9 +3480,16 @@ class AirPlayReceiverWindow(QMainWindow):
         if booster is not None:
             import threading
 
+            gen = self._discovery_gen
+
             def _stop_mdns() -> None:
                 try:
-                    booster.stop(send_goodbye=send_goodbye)
+                    booster.stop(
+                        send_goodbye=send_goodbye,
+                        should_send_goodbye=lambda g=gen: (
+                            self._discovery_gen == g and not self._restart_after_stop
+                        ),
+                    )
                 except Exception as exc:
                     print(f"[Discovery] mDNS booster stop warning: {exc}", file=sys.stderr)
 
@@ -2931,6 +3505,7 @@ class AirPlayReceiverWindow(QMainWindow):
         if self._is_recording() or self._recording_ui_active:
             self._stop_recording(sync=False)
         worker = self._worker
+        gen = self._worker_gen
         if worker and worker.isRunning():
             tag = "[USB Direct]" if self._active_transport == "usb_direct" else "[UxPlay]"
             self._append_log(f"{tag} Stopping receiver...")
@@ -2938,22 +3513,24 @@ class AirPlayReceiverWindow(QMainWindow):
             self.toggle_btn.setEnabled(False)
             self.toggle_btn.setText("Stopping...")
             worker.request_stop()
-            QTimer.singleShot(4500, lambda w=worker: self._on_worker_stop_timeout(w))
+            QTimer.singleShot(4500, lambda w=worker, g=gen: self._on_worker_stop_timeout(w, g))
             return
-        self._finalize_stopped_state()
+        self._finalize_stopped_state(gen)
 
-    def _on_worker_stop_timeout(self, worker: Any) -> None:
+    def _on_worker_stop_timeout(self, worker: Any, gen: int) -> None:
         if self._shutting_down or not self._stopping_worker or self._worker is not worker:
             return
         tag = "[USB Direct]" if self._active_transport == "usb_direct" else "[UxPlay]"
         self._append_log(f"{tag} Worker is still shutting down in background...")
-        try:
-            worker.blockSignals(True)
-        except RuntimeError:
-            pass
-        self._finalize_stopped_state()
+        # Detach self._worker without blocking `finished` so _attach_worker_cleanup still runs deleteLater.
+        self._worker = None
+        self._finalize_stopped_state(gen)
 
-    def _finalize_stopped_state(self) -> None:
+    def _finalize_stopped_state(self, expected_gen: Optional[int] = None) -> None:
+        gen = self._worker_gen if expected_gen is None else expected_gen
+        if self._finalized_worker_gen == gen:
+            return
+        self._finalized_worker_gen = gen
         self._stopping_worker = False
         self.toggle_btn.setEnabled(True)
         self._current_pid = None
@@ -2968,7 +3545,6 @@ class AirPlayReceiverWindow(QMainWindow):
         self._sync_transport_ui()
         self._refresh_diagnostics()
         if self._restart_after_stop:
-            self._restart_after_stop = False
             QTimer.singleShot(300, self._start_server)
 
     def _on_process_started(self, pid: int) -> None:
@@ -3020,6 +3596,8 @@ class AirPlayReceiverWindow(QMainWindow):
             return
         self._live_fps = fps
         self._apply_status_pill("Connected", fps)
+        if hasattr(self, "signal_deck"):
+            self.signal_deck.push_fps(fps)
 
     def _on_pin_detected(self, pin: str) -> None:
         if not self._is_current_worker_sender():
@@ -3044,7 +3622,7 @@ class AirPlayReceiverWindow(QMainWindow):
         self.diag_mdns_live_val.setText("Idle")
         self.diag_mdns_live_val.setStyleSheet("color: #85858B; font-weight: 500;")
         self._on_ble_beacon_status("Off")
-        self._finalize_stopped_state()
+        self._finalize_stopped_state(self._worker_gen)
 
     # ── Mirrored Video Fullscreen (F11 / Esc) ─────────────────────────────────
 
@@ -3169,9 +3747,9 @@ class AirPlayReceiverWindow(QMainWindow):
         if not hasattr(self, "fullscreen_btn"):
             return
         if self._fullscreen_mgr.is_fullscreen():
-            self.fullscreen_btn.setText("Exit Fullscreen (F11)")
+            self.fullscreen_btn.setText(" Exit Fullscreen (F11)")
         else:
-            self.fullscreen_btn.setText("Fullscreen (F11)")
+            self.fullscreen_btn.setText(" Fullscreen (F11)")
 
     def _find_active_video_hwnd(self) -> Optional[int]:
         if not self._current_pid or self._is_airplay_audio_only():
@@ -3236,7 +3814,7 @@ class AirPlayReceiverWindow(QMainWindow):
                     ts_str = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
                     out_path = CAPTURES_DIR / f"screenshot_{ts_str}.png"
                     self.screenshot_btn.setEnabled(False)
-                    self.screenshot_btn.setText("Grabbing...")
+                    self.screenshot_btn.setText(" Grabbing...")
                     worker = StreamScreenshotWorker(self._ffmpeg_exe, gop, out_path, self)
                     self._stream_shot_worker = worker
                     self._attach_worker_cleanup("_stream_shot_worker", worker)
@@ -3263,7 +3841,7 @@ class AirPlayReceiverWindow(QMainWindow):
         if self._shutting_down:
             return
         self.screenshot_btn.setEnabled(not self._is_airplay_audio_only())
-        self.screenshot_btn.setText("Screenshot")
+        self.screenshot_btn.setText(" Screenshot")
         if ok:
             self._append_log(f"[Capture] Native stream screenshot saved (occlusion-free): {info}")
             self.home_health_lbl.setText(f"Saved native frame: {Path(info).name}")
@@ -3293,7 +3871,7 @@ class AirPlayReceiverWindow(QMainWindow):
             self._ffmpeg_installing = True
             self.record_btn.setEnabled(False)
             self.replay_btn.setEnabled(False)
-            self.replay_btn.setText("Installing ffmpeg...")
+            self.replay_btn.setText(" Installing ffmpeg...")
             self._append_log("[Replay] ffmpeg not found. Installing Gyan.FFmpeg via winget...")
             worker = FfmpegInstallWorker(self)
             self._ffmpeg_worker = worker
@@ -3315,7 +3893,7 @@ class AirPlayReceiverWindow(QMainWindow):
         out_path = CAPTURES_DIR / f"replay_{ts_str}.mp4"
         dur = max(0.0, video_frames[-1][0] - video_frames[0][0])
         self.replay_btn.setEnabled(False)
-        self.replay_btn.setText("Saving Replay...")
+        self.replay_btn.setText(" Saving Replay...")
         self._append_log(
             f"[Replay] Remuxing last {dur:.1f}s ({len(video_frames)} HEVC frames, {len(audio_frames)} audio pkts)..."
         )
@@ -3331,7 +3909,7 @@ class AirPlayReceiverWindow(QMainWindow):
     def _on_replay_saved(self, ok: bool, info: str) -> None:
         if self._shutting_down:
             return
-        self.replay_btn.setText("Save Replay (20s)")
+        self.replay_btn.setText(" Save Replay (20s)")
         self._update_replay_btn_state()
         if ok:
             self._append_log(f"[Replay] Saved instant replay (zero-copy HEVC): {info}")
@@ -3344,7 +3922,7 @@ class AirPlayReceiverWindow(QMainWindow):
         if self._usb_snap_worker and self._usb_snap_worker.isRunning():
             return
         self.usb_snap_btn.setEnabled(False)
-        self.usb_snap_btn.setText("Taking Snapshot...")
+        self.usb_snap_btn.setText(" Taking Snapshot...")
         self._append_log("[Capture] Taking USB Silent Snapshot (DVT)...")
         worker = UsbSilentSnapshotWorker(self)
         self._usb_snap_worker = worker
@@ -3356,7 +3934,7 @@ class AirPlayReceiverWindow(QMainWindow):
         if self._shutting_down:
             return
         self.usb_snap_btn.setEnabled(True)
-        self.usb_snap_btn.setText("USB Snapshot")
+        self.usb_snap_btn.setText(" USB Snapshot")
         if ok:
             self._append_log(f"[Capture] USB Silent Snapshot saved: {info}")
             self.home_health_lbl.setText(f"Saved USB snapshot: {Path(info).name}")
@@ -3384,7 +3962,7 @@ class AirPlayReceiverWindow(QMainWindow):
             self._ffmpeg_installing = True
             self.record_btn.setEnabled(False)
             self.replay_btn.setEnabled(False)
-            self.record_btn.setText("Installing ffmpeg...")
+            self.record_btn.setText(" Installing ffmpeg...")
             self._append_log("[Record] ffmpeg not found. Installing Gyan.FFmpeg via winget...")
             worker = FfmpegInstallWorker(self)
             self._ffmpeg_worker = worker
@@ -3403,8 +3981,8 @@ class AirPlayReceiverWindow(QMainWindow):
         action = self._pending_ffmpeg_action
         self._pending_ffmpeg_action = "record"
         self.record_btn.setEnabled(not self._is_airplay_audio_only())
-        self.record_btn.setText("Record MP4")
-        self.replay_btn.setText("Save Replay (20s)")
+        self.record_btn.setText(" Record MP4")
+        self.replay_btn.setText(" Save Replay (20s)")
         self._update_replay_btn_state()
         self._ffmpeg_exe = exe
         if not exe:
@@ -3438,7 +4016,7 @@ class AirPlayReceiverWindow(QMainWindow):
 
         rec = self._ensure_recorder()
         self.record_btn.setEnabled(False)
-        self.record_btn.setText("Starting...")
+        self.record_btn.setText(" Starting...")
         worker = RecordStartWorker(
             rec,
             self._ffmpeg_exe,
@@ -3464,7 +4042,7 @@ class AirPlayReceiverWindow(QMainWindow):
                     rec.stop()
                 else:
                     self.record_btn.setEnabled(False)
-                    self.record_btn.setText("Stopping...")
+                    self.record_btn.setText(" Stopping...")
                     worker = RecordStopWorker(rec, self)
                     self._record_stop_worker = worker
                     self._attach_worker_cleanup("_record_stop_worker", worker)
@@ -3488,15 +4066,16 @@ class AirPlayReceiverWindow(QMainWindow):
         self._record_seconds = 0
         self.capture_hint_lbl.setVisible(False)
         self.record_timer_lbl.set_state(
-            "#E5484D",
+            "#F43F5E",
             "REC 00:00",
-            text_color="#F2A3A6",
-            border_color="rgba(229, 72, 77, 90)",
+            text_color="#FDA4AF",
+            border_color="rgba(244, 63, 94, 110)",
         )
         self.record_timer_lbl.setVisible(True)
         self._record_timer.start()
 
-        self.record_btn.setText("Stop Recording")
+        self.record_btn.setText(" Stop Recording")
+        self.record_btn.setIcon(_make_vector_icon("record", "#FDA4AF"))
         self.record_btn.setObjectName("RecordActive")
         self.record_btn.style().unpolish(self.record_btn)
         self.record_btn.style().polish(self.record_btn)
@@ -3507,7 +4086,8 @@ class AirPlayReceiverWindow(QMainWindow):
         self._record_timer.stop()
         self.record_timer_lbl.setVisible(False)
         self.capture_hint_lbl.setVisible(True)
-        self.record_btn.setText("Record MP4")
+        self.record_btn.setText(" Record MP4")
+        self.record_btn.setIcon(_make_vector_icon("record", "#F43F5E"))
         self.record_btn.setObjectName("")
         self.record_btn.setEnabled(not self._is_airplay_audio_only() and not self._ffmpeg_installing)
         self.record_btn.style().unpolish(self.record_btn)
@@ -3533,7 +4113,7 @@ class AirPlayReceiverWindow(QMainWindow):
         self.record_timer_lbl.setVisible(False)
         self.capture_hint_lbl.setVisible(True)
         self.record_btn.setEnabled(False)
-        self.record_btn.setText("Finalizing...")
+        self.record_btn.setText(" Finalizing...")
         worker = RecordStopWorker(rec, self)
         self._record_stop_worker = worker
         self._attach_worker_cleanup("_record_stop_worker", worker)
@@ -3573,7 +4153,7 @@ class AirPlayReceiverWindow(QMainWindow):
         self.record_timer_lbl.setVisible(False)
         self.capture_hint_lbl.setVisible(True)
         self.record_btn.setEnabled(False)
-        self.record_btn.setText("Stopping...")
+        self.record_btn.setText(" Stopping...")
         worker = RecordStopWorker(rec, self)
         self._record_stop_worker = worker
         self._attach_worker_cleanup("_record_stop_worker", worker)
@@ -3617,6 +4197,8 @@ class AirPlayReceiverWindow(QMainWindow):
         self._now_playing_timer.stop()
         self._record_timer.stop()
         self._usb_poll_timer.stop()
+        self._log_flush_timer.stop()
+        self._pending_log_lines.clear()
         self._uninstall_foreground_hook()
         self._fullscreen_mgr.clear()
         if self._ipc_server:
