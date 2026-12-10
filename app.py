@@ -833,6 +833,36 @@ class UsbLinkPollWorker(QThread):
         self.snapshot_ready.emit(get_fast_network_snapshot())
 
 
+class RecordStartWorker(QThread):
+    """Probes FFmpeg/DirectShow/NVENC and starts AirPlay MP4 recording off the UI thread."""
+
+    log_line = Signal(str)
+    completed = Signal(object, bool, str)
+
+    def __init__(
+        self,
+        recorder: Any,
+        ffmpeg_exe: Path,
+        target_pid: Optional[int],
+        exclude_hwnd: int,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self._recorder = recorder
+        self._ffmpeg_exe = ffmpeg_exe
+        self._target_pid = target_pid
+        self._exclude_hwnd = exclude_hwnd
+
+    def run(self) -> None:
+        ok, info = self._recorder.start(
+            self._ffmpeg_exe,
+            self._target_pid,
+            log_cb=self.log_line.emit,
+            exclude_hwnd=self._exclude_hwnd,
+        )
+        self.completed.emit(self._recorder, ok, info)
+
+
 class RecordStopWorker(QThread):
     """Finalizes MP4 recording off the UI thread."""
 
@@ -993,6 +1023,7 @@ class AirPlayReceiverWindow(QMainWindow):
         self._usb_action_worker: Optional[UsbDirectActionWorker] = None
         self._usb_snap_worker: Optional[UsbSilentSnapshotWorker] = None
         self._usb_link_poll_worker: Optional[UsbLinkPollWorker] = None
+        self._record_start_worker: Optional[RecordStartWorker] = None
         self._record_stop_worker: Optional[RecordStopWorker] = None
         self._replay_worker: Optional[SaveReplayWorker] = None
         self._stream_shot_worker: Optional[StreamScreenshotWorker] = None
@@ -2676,7 +2707,6 @@ class AirPlayReceiverWindow(QMainWindow):
             worker.status_changed.connect(self._on_worker_status)
             worker.fps_updated.connect(self._on_fps_updated)
             worker.error_occurred.connect(self._on_usb_direct_error)
-            worker.device_connected.connect(self._on_device_seen)
             worker.device_seen.connect(self._on_device_seen)
             worker.process_started.connect(self._on_process_started)
             worker.avdec_fallback_triggered.connect(self._on_avdec_fallback)
@@ -2879,7 +2909,7 @@ class AirPlayReceiverWindow(QMainWindow):
         self.diag_mdns_live_val.setStyleSheet("color: #85858B; font-weight: 500;")
         self._on_ble_beacon_status("Off")
         if self._is_recording() or self._recording_ui_active:
-            self._stop_recording(sync=True)
+            self._stop_recording(sync=False)
         if self._worker:
             tag = "[USB Direct]" if self._active_transport == "usb_direct" else "[UxPlay]"
             self._append_log(f"{tag} Stopping receiver...")
@@ -3267,6 +3297,7 @@ class AirPlayReceiverWindow(QMainWindow):
         self._replay_worker = worker
         self._attach_worker_cleanup("_replay_worker", worker)
         worker.finished_replay.connect(self._on_replay_saved)
+        worker.finished.connect(self._update_replay_btn_state)
         worker.start()
 
     def _on_replay_saved(self, ok: bool, info: str) -> None:
@@ -3306,7 +3337,9 @@ class AirPlayReceiverWindow(QMainWindow):
             QMessageBox.information(self, "USB Silent Snapshot", info)
 
     def _toggle_recording(self) -> None:
-        if self._record_stop_worker and self._record_stop_worker.isRunning():
+        if (self._record_start_worker and self._record_start_worker.isRunning()) or (
+            self._record_stop_worker and self._record_stop_worker.isRunning()
+        ):
             return
         if self._is_recording() or self._recording_ui_active:
             self._stop_recording()
@@ -3363,6 +3396,8 @@ class AirPlayReceiverWindow(QMainWindow):
     def _start_recording(self) -> None:
         if not self._ffmpeg_exe:
             return
+        if self._record_start_worker and self._record_start_worker.isRunning():
+            return
         usb_worker = self._active_usb_direct_worker()
         if usb_worker is not None:
             ok, info = usb_worker.start_direct_recording(CAPTURES_DIR, self._ffmpeg_exe)
@@ -3370,21 +3405,40 @@ class AirPlayReceiverWindow(QMainWindow):
                 self._append_log(f"[Record] {info}")
                 QMessageBox.information(self, "Record MP4", info)
                 return
-            self._active_recorder = usb_worker.direct_recorder
-        else:
-            rec = self._ensure_recorder()
-            ok, info = rec.start(
-                self._ffmpeg_exe,
-                self._current_pid,
-                log_cb=self._append_log,
-                exclude_hwnd=int(self.winId()),
-            )
-            if not ok:
-                self._append_log(f"[Record] {info}")
-                QMessageBox.information(self, "Record MP4", info)
-                return
-            self._active_recorder = rec
+            self._begin_recording_ui(usb_worker.direct_recorder, info)
+            return
 
+        rec = self._ensure_recorder()
+        self.record_btn.setEnabled(False)
+        self.record_btn.setText("Starting...")
+        worker = RecordStartWorker(
+            rec,
+            self._ffmpeg_exe,
+            self._current_pid,
+            int(self.winId()),
+            self,
+        )
+        self._record_start_worker = worker
+        self._attach_worker_cleanup("_record_start_worker", worker)
+        worker.log_line.connect(self._append_log)
+        worker.completed.connect(self._on_record_start_done)
+        worker.start()
+
+    def _on_record_start_done(self, rec: Any, ok: bool, info: str) -> None:
+        if self._shutting_down:
+            if ok and rec is not None:
+                rec.stop()
+            return
+        if not ok:
+            self._reset_recording_ui()
+            self._append_log(f"[Record] {info}")
+            QMessageBox.information(self, "Record MP4", info)
+            return
+        self.record_btn.setEnabled(True)
+        self._begin_recording_ui(rec, info)
+
+    def _begin_recording_ui(self, rec: Any, info: str) -> None:
+        self._active_recorder = rec
         self._recording_ui_active = True
         self._record_seconds = 0
         self.capture_hint_lbl.setVisible(False)
@@ -3424,15 +3478,31 @@ class AirPlayReceiverWindow(QMainWindow):
             self.home_health_lbl.setText("Recording failed")
 
     def _handle_unexpected_recording_exit(self) -> None:
+        self._record_timer.stop()
+        self._recording_ui_active = False
         rec = self._active_recorder
         self._active_recorder = None
+        if rec is None:
+            self._reset_recording_ui()
+            return
+        self.record_timer_lbl.setVisible(False)
+        self.capture_hint_lbl.setVisible(True)
+        self.record_btn.setEnabled(False)
+        self.record_btn.setText("Finalizing...")
+        worker = RecordStopWorker(rec, self)
+        self._record_stop_worker = worker
+        self._attach_worker_cleanup("_record_stop_worker", worker)
+        worker.completed.connect(self._on_unexpected_record_stop_done)
+        worker.start()
+
+    def _on_unexpected_record_stop_done(self, out_path: Optional[Path], err: str) -> None:
+        if self._shutting_down:
+            return
         self._reset_recording_ui()
-        err = ""
-        if rec is not None:
-            rec.stop()
-            err = rec.last_error
         msg = f"[Record] Recording stopped unexpectedly: {err}" if err else "[Record] Recording stopped unexpectedly."
         self._append_log(msg)
+        if out_path:
+            self._append_log(f"[Record] Saved partial MP4: {out_path}")
         self.home_health_lbl.setText("Recording stopped unexpectedly")
 
     def _stop_recording(self, sync: bool = False) -> None:
@@ -3520,7 +3590,7 @@ class AirPlayReceiverWindow(QMainWindow):
             if self._fs_watcher.files():
                 self._fs_watcher.removePaths(self._fs_watcher.files())
         if self._is_recording() or self._recording_ui_active:
-            self._stop_recording(sync=True)
+            self._stop_recording(sync=False)
         if self._worker is not None:
             try:
                 self._worker.blockSignals(True)
@@ -3561,6 +3631,7 @@ class AirPlayReceiverWindow(QMainWindow):
             self._usb_action_worker,
             self._usb_snap_worker,
             self._usb_link_poll_worker,
+            self._record_start_worker,
             self._stream_shot_worker,
         ):
             if aux is None:

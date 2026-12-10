@@ -226,8 +226,14 @@ def _make_kernel32(use_last_error: bool = False) -> ctypes.WinDLL:
     return k32
 
 
+_USER32_CACHE: Optional[ctypes.WinDLL] = None
+
+
 def get_user32() -> ctypes.WinDLL:
-    """Return an isolated user32 WinDLL instance with complete 64-bit signatures."""
+    """Return a cached, isolated user32 WinDLL instance with complete 64-bit signatures."""
+    global _USER32_CACHE
+    if _USER32_CACHE is not None:
+        return _USER32_CACHE
     user32 = ctypes.WinDLL("user32")
     user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
     user32.EnumWindows.restype = wintypes.BOOL
@@ -303,6 +309,7 @@ def get_user32() -> ctypes.WinDLL:
         user32.GetWindowLongW.restype = ctypes.c_long
         user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
         user32.SetWindowLongW.restype = ctypes.c_long
+    _USER32_CACHE = user32
     return user32
 
 

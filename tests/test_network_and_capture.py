@@ -333,3 +333,21 @@ def test_is_mirrored_video_hwnd_filters_pid_and_class() -> None:
         assert wh.is_mirrored_video_hwnd(0xBBB, target_pid=my_pid, exclude_hwnd=0x111) is True
     with patch.object(wh, "get_user32", return_value=FakeUser32(my_pid, "Qt672QWindowIcon", "PC AirPlay Studio")):
         assert wh.is_mirrored_video_hwnd(0xCCC, target_pid=my_pid, exclude_hwnd=0x111) is False
+
+
+def test_late_rtp_packet_marks_current_au_corrupt() -> None:
+    import struct
+    from usb_quicktime_backend import HevcRtpReassembler
+
+    reasm = HevcRtpReassembler()
+    # First packet of AU (ts=90000, seq=10)
+    pkt1 = struct.pack("!BBHII", 0x80, 96, 10, 90000, 1) + b"\x02\x01\xAA\xBB"
+    reasm.feed_packet(pkt1)
+    assert reasm.au_corrupt is False
+
+    # Late/out-of-order packet with same timestamp (ts=90000, seq=9)
+    pkt_late = struct.pack("!BBHII", 0x80, 96, 9, 90000, 1) + b"\x02\x01\xCC\xDD"
+    au, need_pli, _ = reasm.feed_packet(pkt_late)
+    assert au is None
+    assert need_pli is False
+    assert reasm.au_corrupt is True

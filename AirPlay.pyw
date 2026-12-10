@@ -50,6 +50,7 @@ def _write_crash(log_path: Path, header: str, body: str) -> None:
 class _LazyCrashStream:
     """File-like stream for pythonw.exe that only touches disk when output is actually written."""
 
+    closed = False
     encoding = "utf-8"
 
     def __init__(self, log_path: Path) -> None:
@@ -71,6 +72,15 @@ class _LazyCrashStream:
 
     def isatty(self) -> bool:
         return False
+
+    def writable(self) -> bool:
+        return True
+
+    def readable(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        self.closed = True
 
 
 def _install_exception_hooks(log_path: Path) -> None:

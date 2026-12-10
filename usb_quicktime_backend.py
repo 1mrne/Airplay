@@ -511,6 +511,8 @@ class HevcRtpReassembler:
         if self.last_seq is not None and (
             seq == self.last_seq or ((seq - self.last_seq) & 0xFFFF) >= 0x8000
         ):
+            if self.current_ts is not None and rtp_ts == self.current_ts:
+                self.au_corrupt = True
             return None, False, None
 
         need_pli = False

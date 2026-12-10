@@ -683,7 +683,11 @@ namespace PCAirPlayStudioSetup
                 };
 
                 wc.DownloadFileAsync(new Uri(url), destFile);
-                doneEvent.Wait();
+                if (!doneEvent.Wait(300000))
+                {
+                    wc.CancelAsync();
+                    throw new Exception(string.Format("Download timed out after 5 minutes ({0}).", url));
+                }
 
                 if (downloadError != null)
                 {
@@ -893,6 +897,7 @@ namespace PCAirPlayStudioSetup
                     proc.BeginOutputReadLine();
                     proc.BeginErrorReadLine();
                     proc.WaitForExit();
+                    proc.WaitForExit(1000);
                     return proc.ExitCode;
                 }
             }

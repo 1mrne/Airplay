@@ -117,7 +117,7 @@ def find_airplay_window(
         return matches_d3d_by_pid[0]
     if matches_by_pid:
         return matches_by_pid[0]
-    if matches_by_gst_class:
+    if (uxplay_pid is None or uxplay_pid == my_pid) and matches_by_gst_class:
         return matches_by_gst_class[0]
     return None
 
