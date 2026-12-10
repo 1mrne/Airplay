@@ -1003,6 +1003,8 @@ class AirPlayReceiverWindow(QMainWindow):
         self._ffmpeg_installing = False
         self._usb_action_busy = False
         self._shutting_down = False
+        self._stopping_worker = False
+        self._restart_after_stop = False
         self._post_init_done = False
         self._last_seen_device: Optional[tuple[str, str]] = None
         self._last_cover_mtime: Optional[float] = None
@@ -2597,15 +2599,14 @@ class AirPlayReceiverWindow(QMainWindow):
         self._update_diagnostics_ui(diag, usb_status)
         if ok and self._worker and self._worker.isRunning() and self._active_transport != "usb_direct":
             self._append_log("[Doctor] Restarting receiver to re-register with Bonjour...")
+            self._restart_after_stop = True
             self._stop_server()
-            if self._worker is None:
-                QTimer.singleShot(500, self._start_server)
-            else:
-                self._append_log("[Doctor] Previous receiver is still stopping; click Start Receiver once Offline.")
 
     # ── Receiver Lifecycle ────────────────────────────────────────────────────
 
     def _toggle_server(self) -> None:
+        if self._stopping_worker:
+            return
         if self._worker and self._worker.isRunning():
             self._stop_server()
         else:
@@ -2900,25 +2901,59 @@ class AirPlayReceiverWindow(QMainWindow):
         else:
             self._on_ble_beacon_status("Off")
 
+    @staticmethod
+    def _stop_discovery_async(ble: Any, booster: Any) -> None:
+        def _run() -> None:
+            if ble is not None:
+                try:
+                    ble.stop()
+                except Exception:
+                    pass
+            if booster is not None:
+                try:
+                    booster.stop()
+                except Exception:
+                    pass
+
+        import threading
+
+        threading.Thread(target=_run, daemon=True).start()
+
     def _stop_server(self) -> None:
-        if self._ble_beacon is not None:
-            self._ble_beacon.stop()
-        if self._mdns_booster is not None:
-            self._mdns_booster.stop()
+        if self._stopping_worker:
+            return
+        self._stop_discovery_async(self._ble_beacon, self._mdns_booster)
         self.diag_mdns_live_val.setText("Idle")
         self.diag_mdns_live_val.setStyleSheet("color: #85858B; font-weight: 500;")
         self._on_ble_beacon_status("Off")
         if self._is_recording() or self._recording_ui_active:
             self._stop_recording(sync=False)
-        if self._worker:
+        worker = self._worker
+        if worker and worker.isRunning():
             tag = "[USB Direct]" if self._active_transport == "usb_direct" else "[UxPlay]"
             self._append_log(f"{tag} Stopping receiver...")
-            self._worker.request_stop()
-            if self._worker.wait(4000):
-                self._worker = None
-            else:
-                self._append_log(f"{tag} Worker is still shutting down in background...")
-                self._worker.blockSignals(True)
+            self._stopping_worker = True
+            self.toggle_btn.setEnabled(False)
+            self.toggle_btn.setText("Stopping...")
+            worker.request_stop()
+            QTimer.singleShot(4500, lambda w=worker: self._on_worker_stop_timeout(w))
+            return
+        self._finalize_stopped_state()
+
+    def _on_worker_stop_timeout(self, worker: Any) -> None:
+        if self._shutting_down or not self._stopping_worker or self._worker is not worker:
+            return
+        tag = "[USB Direct]" if self._active_transport == "usb_direct" else "[UxPlay]"
+        self._append_log(f"{tag} Worker is still shutting down in background...")
+        try:
+            worker.blockSignals(True)
+        except RuntimeError:
+            pass
+        self._finalize_stopped_state()
+
+    def _finalize_stopped_state(self) -> None:
+        self._stopping_worker = False
+        self.toggle_btn.setEnabled(True)
         self._current_pid = None
         self._fullscreen_mgr.clear()
         self._unregister_video_hotkeys()
@@ -2930,6 +2965,9 @@ class AirPlayReceiverWindow(QMainWindow):
         self._apply_status_pill("Offline")
         self._sync_transport_ui()
         self._refresh_diagnostics()
+        if self._restart_after_stop:
+            self._restart_after_stop = False
+            QTimer.singleShot(300, self._start_server)
 
     def _on_process_started(self, pid: int) -> None:
         if not self._is_current_worker_sender():
@@ -3000,23 +3038,11 @@ class AirPlayReceiverWindow(QMainWindow):
             self._stop_recording(sync=False)
         if self._worker and not self._worker.isRunning():
             self._worker = None
-        if self._ble_beacon is not None:
-            self._ble_beacon.stop()
-        if self._mdns_booster is not None:
-            self._mdns_booster.stop()
+        self._stop_discovery_async(self._ble_beacon, self._mdns_booster)
         self.diag_mdns_live_val.setText("Idle")
         self.diag_mdns_live_val.setStyleSheet("color: #85858B; font-weight: 500;")
         self._on_ble_beacon_status("Off")
-        self._current_pid = None
-        self._fullscreen_mgr.clear()
-        self._unregister_video_hotkeys()
-        self._update_fullscreen_btn_ui()
-        self._live_fps = None
-        self._active_ips = []
-        self._active_airplay_port = 0
-        self._set_controls_locked(False)
-        self._apply_status_pill("Offline")
-        self._sync_transport_ui()
+        self._finalize_stopped_state()
 
     # ── Mirrored Video Fullscreen (F11 / Esc) ─────────────────────────────────
 
@@ -3425,9 +3451,22 @@ class AirPlayReceiverWindow(QMainWindow):
         worker.start()
 
     def _on_record_start_done(self, rec: Any, ok: bool, info: str) -> None:
-        if self._shutting_down:
+        receiver_gone = (
+            self._shutting_down
+            or self._stopping_worker
+            or not (self._worker and self._worker.isRunning())
+        )
+        if receiver_gone:
             if ok and rec is not None:
-                rec.stop()
+                if self._shutting_down:
+                    rec.stop()
+                else:
+                    worker = RecordStopWorker(rec, self)
+                    self._record_stop_worker = worker
+                    self._attach_worker_cleanup("_record_stop_worker", worker)
+                    worker.start()
+            if not self._shutting_down:
+                self._reset_recording_ui()
             return
         if not ok:
             self._reset_recording_ui()
@@ -3608,8 +3647,8 @@ class AirPlayReceiverWindow(QMainWindow):
                 self._usb_snap_worker.cancel_process()
         except RuntimeError:
             pass
-        # Give MP4 finalization workers extra time to finish remuxing cleanly without corruption.
-        for remux_aux in (self._record_stop_worker, self._replay_worker):
+        # Give MP4 finalization & record-start probe workers extra time so no ffmpeg child is orphaned.
+        for remux_aux in (self._record_stop_worker, self._replay_worker, self._record_start_worker):
             if remux_aux is None:
                 continue
             try:
@@ -3631,7 +3670,6 @@ class AirPlayReceiverWindow(QMainWindow):
             self._usb_action_worker,
             self._usb_snap_worker,
             self._usb_link_poll_worker,
-            self._record_start_worker,
             self._stream_shot_worker,
         ):
             if aux is None:

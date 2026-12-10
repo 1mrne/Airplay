@@ -679,13 +679,20 @@ namespace PCAirPlayStudioSetup
                 wc.DownloadFileCompleted += delegate(object sender, System.ComponentModel.AsyncCompletedEventArgs e)
                 {
                     downloadError = e.Error;
-                    doneEvent.Set();
+                    try
+                    {
+                        doneEvent.Set();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
                 };
 
                 wc.DownloadFileAsync(new Uri(url), destFile);
                 if (!doneEvent.Wait(300000))
                 {
                     wc.CancelAsync();
+                    doneEvent.Wait(5000);
                     throw new Exception(string.Format("Download timed out after 5 minutes ({0}).", url));
                 }
 
