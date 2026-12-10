@@ -2901,28 +2901,30 @@ class AirPlayReceiverWindow(QMainWindow):
         else:
             self._on_ble_beacon_status("Off")
 
-    @staticmethod
-    def _stop_discovery_async(ble: Any, booster: Any) -> None:
-        def _run() -> None:
-            if ble is not None:
-                try:
-                    ble.stop()
-                except Exception:
-                    pass
-            if booster is not None:
-                try:
-                    booster.stop()
-                except Exception:
-                    pass
+    def _stop_discovery(self, send_goodbye: bool = True) -> None:
+        """Stop BLE on the GUI thread (WinRT-safe) and detach+stop mDNS booster off-thread."""
+        if self._ble_beacon is not None:
+            try:
+                self._ble_beacon.stop()
+            except Exception as exc:
+                self._append_log(f"[BLE] Stop warning: {exc}")
+        booster = self._mdns_booster
+        self._mdns_booster = None
+        if booster is not None:
+            import threading
 
-        import threading
+            def _stop_mdns() -> None:
+                try:
+                    booster.stop(send_goodbye=send_goodbye)
+                except Exception as exc:
+                    print(f"[Discovery] mDNS booster stop warning: {exc}", file=sys.stderr)
 
-        threading.Thread(target=_run, daemon=True).start()
+            threading.Thread(target=_stop_mdns, daemon=True).start()
 
     def _stop_server(self) -> None:
         if self._stopping_worker:
             return
-        self._stop_discovery_async(self._ble_beacon, self._mdns_booster)
+        self._stop_discovery(send_goodbye=not self._restart_after_stop)
         self.diag_mdns_live_val.setText("Idle")
         self.diag_mdns_live_val.setStyleSheet("color: #85858B; font-weight: 500;")
         self._on_ble_beacon_status("Off")
@@ -3038,7 +3040,7 @@ class AirPlayReceiverWindow(QMainWindow):
             self._stop_recording(sync=False)
         if self._worker and not self._worker.isRunning():
             self._worker = None
-        self._stop_discovery_async(self._ble_beacon, self._mdns_booster)
+        self._stop_discovery(send_goodbye=not self._restart_after_stop)
         self.diag_mdns_live_val.setText("Idle")
         self.diag_mdns_live_val.setStyleSheet("color: #85858B; font-weight: 500;")
         self._on_ble_beacon_status("Off")
@@ -3461,10 +3463,14 @@ class AirPlayReceiverWindow(QMainWindow):
                 if self._shutting_down:
                     rec.stop()
                 else:
+                    self.record_btn.setEnabled(False)
+                    self.record_btn.setText("Stopping...")
                     worker = RecordStopWorker(rec, self)
                     self._record_stop_worker = worker
                     self._attach_worker_cleanup("_record_stop_worker", worker)
+                    worker.completed.connect(self._on_record_stop_done)
                     worker.start()
+                    return
             if not self._shutting_down:
                 self._reset_recording_ui()
             return

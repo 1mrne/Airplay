@@ -364,7 +364,7 @@ class MdnsDiscoveryBooster:
             burst_ev = self._burst_event
         burst_ev.set()
 
-    def stop(self) -> None:
+    def stop(self, send_goodbye: bool = True) -> None:
         with self._lock:
             stop_ev = self._stop_event
             burst_ev = self._burst_event
@@ -381,9 +381,10 @@ class MdnsDiscoveryBooster:
             items = list(self._packets_by_ip.items())
             self._packets_by_ip = {}
             self._target_ips = []
-        for ip, packets in items:
-            if packets and ip and ip != "Unavailable":
-                self._send_packets(ip, [_zero_ttl_goodbye(p) for p in packets])
+        if send_goodbye:
+            for ip, packets in items:
+                if packets and ip and ip != "Unavailable":
+                    self._send_packets(ip, [_zero_ttl_goodbye(p) for p in packets])
 
     def _send_packets(self, target_ip: str, packets: list[bytes]) -> None:
         if not packets or not target_ip or target_ip == "Unavailable":
