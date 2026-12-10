@@ -133,6 +133,7 @@ def test_direct_stream_recorder_preserves_disk_error_and_cleans_up(tmp_path: Pat
 
     with patch.object(rec._ts_writer, "write_frame", side_effect=OSError("disk full")):
         rec.push_video(b"\x00\x00\x00\x01\x26\x01IDR", True, 1.0)
+        rec.flush()
 
     assert not rec.is_recording
     assert "disk full" in rec.last_error

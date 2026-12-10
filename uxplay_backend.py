@@ -36,23 +36,40 @@ _WASAPI_ULTRA_LOW = (
 )
 _WASAPI_STANDARD = "wasapisink"
 _WASAPI2_FAILED_EXES: set[str] = set()
+_WASAPI2_PLUGIN_CACHE: dict[str, tuple[tuple[int, int], bool]] = {}
 
 
 def _has_wasapi2_plugin(exe_path: Path) -> bool:
-    """Return True if UxPlay's GStreamer bundle includes the wasapi2 plugin DLL."""
-    if str(exe_path) in _WASAPI2_FAILED_EXES:
+    """Return True if UxPlay's GStreamer bundle includes the wasapi2 plugin DLL (mtime-cached)."""
+    key = str(exe_path)
+    if key in _WASAPI2_FAILED_EXES:
         return False
     plugin_dirs = (
         exe_path.parent.parent / "lib" / "gstreamer-1.0",
         exe_path.parent / "lib" / "gstreamer-1.0",
     )
+    mtimes: list[int] = []
     for pdir in plugin_dirs:
-        if not pdir.is_dir():
+        try:
+            mtimes.append(pdir.stat().st_mtime_ns if pdir.is_dir() else -1)
+        except OSError:
+            mtimes.append(-1)
+    stamp = (mtimes[0], mtimes[1])
+    cached = _WASAPI2_PLUGIN_CACHE.get(key)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    found = False
+    for pdir, mt in zip(plugin_dirs, mtimes):
+        if mt < 0:
             continue
         for dll_name in ("gstwasapi2.dll", "libgstwasapi2.dll"):
             if (pdir / dll_name).is_file():
-                return True
-    return False
+                found = True
+                break
+        if found:
+            break
+    _WASAPI2_PLUGIN_CACHE[key] = (stamp, found)
+    return found
 
 RESOLUTION_PROFILES: dict[str, tuple[str, str, bool]] = {
     "4k_supersampled": ("4K Retina Supersampled (3840x2160@60 — Sharpest)", "3840x2160@60", True),

@@ -16,8 +16,10 @@ import threading
 import time
 from collections import deque
 from datetime import datetime
+import itertools
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple
+import queue
+from typing import Iterable, Iterator, List, Optional, Tuple
 
 
 # ---------------------------------------------------------------------------
@@ -308,44 +310,11 @@ def write_aac_eld_mka(
     channels: int = 2,
     codec_private: bytes = _AAC_ELD_CODEC_PRIVATE,
 ) -> int:
-    """Write raw AAC-ELD frames ``(timestamp_sec, payload)`` to a valid ``.mka``.
+    """Stream raw AAC-ELD frames ``(timestamp_sec, payload)`` directly to a valid ``.mka``.
 
-    Returns the number of audio packets written.
+    Writes clusters incrementally to disk (O(1) memory) and patches the 8-byte
+    Segment VINT size on completion. Returns the number of audio packets written.
     """
-    clusters = bytearray()
-    cur_cluster = bytearray()
-    cur_cluster_ts: Optional[int] = None
-    count = 0
-
-    def _flush_cluster() -> None:
-        nonlocal cur_cluster, cur_cluster_ts
-        if cur_cluster_ts is not None and cur_cluster:
-            body = _ebml_elem(b"\xE7", _ebml_uint(cur_cluster_ts)) + bytes(cur_cluster)
-            clusters.extend(_ebml_elem(b"\x1F\x43\xB6\x75", body))
-        cur_cluster = bytearray()
-        cur_cluster_ts = None
-
-    for ts, payload in audio_frames:
-        if not payload:
-            continue
-        ts_ms = max(0, int(round((ts - base_ts) * 1000.0)))
-        if cur_cluster_ts is None or (ts_ms - cur_cluster_ts) >= 10000 or ts_ms < cur_cluster_ts:
-            _flush_cluster()
-            cur_cluster_ts = ts_ms
-        rel_ms = ts_ms - cur_cluster_ts
-        if rel_ms > 32767:
-            _flush_cluster()
-            cur_cluster_ts = ts_ms
-            rel_ms = 0
-        # SimpleBlock: track 1 (0x81), int16 rel_ms, flags=0x80 (keyframe), data
-        block = b"\x81" + struct.pack(">hB", rel_ms, 0x80) + payload
-        cur_cluster.extend(_ebml_elem(b"\xA3", block))
-        count += 1
-
-    _flush_cluster()
-    if count == 0:
-        return 0
-
     ebml_header = _ebml_elem(
         b"\x1A\x45\xDF\xA3",
         _ebml_elem(b"\x42\x86", _ebml_uint(1))
@@ -380,11 +349,66 @@ def write_aac_eld_mka(
     )
     tracks = _ebml_elem(b"\x16\x54\xAE\x6B", track_entry)
 
-    segment = _ebml_elem(b"\x18\x53\x80\x67", info + tracks + bytes(clusters))
-    with open(out_path, "wb") as fp:
+    cur_cluster = bytearray()
+    cur_cluster_ts: Optional[int] = None
+    count = 0
+    seg_payload_len = 0
+    seg_size_offset = 0
+    fp = None
+
+    def _ensure_open() -> None:
+        nonlocal fp, seg_size_offset, seg_payload_len
+        if fp is not None:
+            return
+        fp = open(out_path, "wb")
         fp.write(ebml_header)
-        fp.write(segment)
-    return count
+        fp.write(b"\x18\x53\x80\x67")  # Segment ID
+        seg_size_offset = fp.tell()
+        fp.write(b"\x01\xFF\xFF\xFF\xFF\xFF\xFF\xFF")  # 8-byte VINT placeholder
+        fp.write(info)
+        fp.write(tracks)
+        seg_payload_len = len(info) + len(tracks)
+
+    def _flush_cluster() -> None:
+        nonlocal cur_cluster, cur_cluster_ts, seg_payload_len
+        if cur_cluster_ts is not None and cur_cluster:
+            _ensure_open()
+            body = _ebml_elem(b"\xE7", _ebml_uint(cur_cluster_ts)) + bytes(cur_cluster)
+            elem = _ebml_elem(b"\x1F\x43\xB6\x75", body)
+            assert fp is not None
+            fp.write(elem)
+            seg_payload_len += len(elem)
+        cur_cluster = bytearray()
+        cur_cluster_ts = None
+
+    try:
+        for ts, payload in audio_frames:
+            if not payload:
+                continue
+            ts_ms = max(0, int(round((ts - base_ts) * 1000.0)))
+            if cur_cluster_ts is None or (ts_ms - cur_cluster_ts) >= 10000 or ts_ms < cur_cluster_ts:
+                _flush_cluster()
+                cur_cluster_ts = ts_ms
+            rel_ms = ts_ms - cur_cluster_ts
+            if rel_ms > 32767:
+                _flush_cluster()
+                cur_cluster_ts = ts_ms
+                rel_ms = 0
+            # SimpleBlock: track 1 (0x81), int16 rel_ms, flags=0x80 (keyframe), data
+            block = b"\x81" + struct.pack(">hB", rel_ms, 0x80) + payload
+            cur_cluster.extend(_ebml_elem(b"\xA3", block))
+            count += 1
+
+        _flush_cluster()
+        if count == 0 or fp is None:
+            return 0
+        # Patch exact 8-byte EBML VINT size for Segment
+        fp.seek(seg_size_offset)
+        fp.write(((1 << 56) | seg_payload_len).to_bytes(8, "big"))
+        return count
+    finally:
+        if fp is not None:
+            fp.close()
 
 
 # ---------------------------------------------------------------------------
@@ -472,17 +496,19 @@ class CompressedReplayBuffer:
 
     def _prune_locked(self, now: float) -> None:
         cutoff = now - self._max_duration
-        # Only prune whole GOPs: find the latest IDR at or before cutoff,
-        # and drop everything strictly before it so the head is always an IDR.
-        drop_until = 0
-        for idx, (ts, is_key, _) in enumerate(self._video):
-            if ts > cutoff:
-                break
-            if is_key:
-                drop_until = idx
-        for _ in range(drop_until):
-            _, _, old = self._video.popleft()
-            self._video_bytes -= len(old)
+        # Fast-path O(1): skip full scan when oldest frame is still within max_duration.
+        if self._video and self._video[0][0] <= cutoff:
+            # Only prune whole GOPs: find the latest IDR at or before cutoff,
+            # and drop everything strictly before it so the head is always an IDR.
+            drop_until = 0
+            for idx, (ts, is_key, _) in enumerate(self._video):
+                if ts > cutoff:
+                    break
+                if is_key:
+                    drop_until = idx
+            for _ in range(drop_until):
+                _, _, old = self._video.popleft()
+                self._video_bytes -= len(old)
 
         # Hard memory cap fallback: drop oldest GOPs while over max_bytes.
         while self._video_bytes > self._max_bytes and self._video:
@@ -530,7 +556,7 @@ class CompressedReplayBuffer:
             if start_idx is None:
                 return [], []
 
-            video_slice = list(self._video)[start_idx:]
+            video_slice = list(itertools.islice(self._video, start_idx, None))
             first_vts = video_slice[0][0]
             audio_slice = [
                 (ts, data) for ts, data in self._audio if ts >= first_vts - 0.05
@@ -544,7 +570,7 @@ class CompressedReplayBuffer:
                 return []
             for idx in range(len(self._video) - 1, -1, -1):
                 if self._video[idx][1]:
-                    return list(self._video)[idx:]
+                    return list(itertools.islice(self._video, idx, None))
             return []
 
     def snapshot_latest_gop_with_audio(
@@ -556,7 +582,7 @@ class CompressedReplayBuffer:
                 return [], []
             for idx in range(len(self._video) - 1, -1, -1):
                 if self._video[idx][1]:
-                    v_slice = list(self._video)[idx:]
+                    v_slice = list(itertools.islice(self._video, idx, None))
                     first_vts = v_slice[0][0]
                     a_slice = [
                         (ts, data) for ts, data in self._audio if ts >= first_vts - 0.05
@@ -843,6 +869,8 @@ class DirectStreamRecorder:
         self._last_error: str = ""
         self._write_error: str = ""
         self._ffmpeg_procs: List[subprocess.Popen] = []
+        self._write_queue: Optional[queue.Queue] = None
+        self._writer_thread: Optional[threading.Thread] = None
 
     def cancel_remux(self) -> None:
         """Terminate any active FFmpeg remux subprocess cleanly."""
@@ -949,9 +977,68 @@ class DirectStreamRecorder:
             self._video_frames = video_frames
             self._audio_frames = audio_frames
             self._started_on_key = started_on_key
+            write_q: queue.Queue = queue.Queue(maxsize=512)
+            self._write_queue = write_q
             self._active = True
+            writer_thread = threading.Thread(
+                target=self._writer_loop,
+                args=(write_q,),
+                name="DirectStreamWriter",
+                daemon=True,
+            )
+            self._writer_thread = writer_thread
+            writer_thread.start()
 
             return True, f"Direct stream recording started -> {out_path.name}"
+
+    def _writer_loop(self, write_q: queue.Queue) -> None:
+        """Consume queued HEVC/AAC-ELD packets off the RTP receive loop and write to disk."""
+        while True:
+            item = write_q.get()
+            try:
+                if item is None:
+                    return
+                kind = item[0]
+                if kind == "v":
+                    _, now, is_key, au_bytes = item
+                    if not self._started_on_key:
+                        if not is_key:
+                            continue
+                        self._started_on_key = True
+                        self._base_ts = now
+                    ts_writer = self._ts_writer
+                    if ts_writer is None or self._base_ts is None:
+                        continue
+                    pts_90k = max(0, int(round((now - self._base_ts) * 90000.0)))
+                    try:
+                        ts_writer.write_frame(au_bytes, is_key, pts_90k)
+                        self._video_frames += 1
+                    except OSError as exc:
+                        with self._lock:
+                            self._write_error = f"Disk write error during recording: {exc}"
+                            self._last_error = self._write_error
+                            self._active = False
+                        return
+                elif kind == "a":
+                    _, now, aac_bytes = item
+                    aud_fp = self._aud_fp
+                    if aud_fp is None or not self._started_on_key:
+                        continue
+                    try:
+                        aud_fp.write(struct.pack("<dI", now, len(aac_bytes)))
+                        aud_fp.write(aac_bytes)
+                        self._audio_frames += 1
+                    except OSError:
+                        pass
+            finally:
+                write_q.task_done()
+
+    def flush(self) -> None:
+        """Wait until all currently queued packets have been processed by the writer thread."""
+        with self._lock:
+            write_q = self._write_queue
+        if write_q is not None:
+            write_q.join()
 
     def push_video(
         self,
@@ -963,35 +1050,26 @@ class DirectStreamRecorder:
             return
         now = time.monotonic() if ts is None else ts
         with self._lock:
-            if not self._active or self._ts_writer is None:
+            if not self._active or self._write_queue is None:
                 return
-            if not self._started_on_key:
-                if not is_key:
-                    return
-                self._started_on_key = True
-                self._base_ts = now
-            pts_90k = max(0, int(round((now - self._base_ts) * 90000.0)))
-            try:
-                self._ts_writer.write_frame(au_bytes, is_key, pts_90k)
-                self._video_frames += 1
-            except OSError as exc:
-                self._write_error = f"Disk write error during recording: {exc}"
-                self._last_error = self._write_error
-                self._active = False
+            write_q = self._write_queue
+        try:
+            write_q.put_nowait(("v", now, bool(is_key), au_bytes))
+        except queue.Full:
+            pass
 
     def push_audio(self, aac_bytes: bytes, ts: Optional[float] = None) -> None:
         if not aac_bytes:
             return
         now = time.monotonic() if ts is None else ts
         with self._lock:
-            if not self._active or self._aud_fp is None or not self._started_on_key:
+            if not self._active or self._write_queue is None:
                 return
-            try:
-                self._aud_fp.write(struct.pack("<dI", now, len(aac_bytes)))
-                self._aud_fp.write(aac_bytes)
-                self._audio_frames += 1
-            except OSError:
-                pass
+            write_q = self._write_queue
+        try:
+            write_q.put_nowait(("a", now, aac_bytes))
+        except queue.Full:
+            pass
 
     def stop(self) -> Optional[Path]:
         """Stop capturing and remux temp files into the final MP4 (``-c:v copy``)."""
@@ -999,6 +1077,20 @@ class DirectStreamRecorder:
             if not self._active and self._ts_fp is None and self._aud_fp is None and self._tmp_dir is None:
                 return None
             self._active = False
+            write_q = self._write_queue
+            self._write_queue = None
+            writer_thread = self._writer_thread
+            self._writer_thread = None
+
+        if write_q is not None:
+            try:
+                write_q.put(None, timeout=2.0)
+            except queue.Full:
+                pass
+        if writer_thread is not None and writer_thread.is_alive():
+            writer_thread.join(timeout=15.0)
+
+        with self._lock:
             ts_fp = self._ts_fp
             aud_fp = self._aud_fp
             self._ts_fp = None
@@ -1035,11 +1127,9 @@ class DirectStreamRecorder:
 
             mka_path: Optional[Path] = None
             if a_frames > 0 and aud_path is not None and base_ts is not None and tmp_dir is not None:
-                audio_pkts = _read_spooled_audio(aud_path)
-                if audio_pkts:
-                    cand_mka = tmp_dir / "live.mka"
-                    if write_aac_eld_mka(audio_pkts, base_ts, cand_mka) > 0:
-                        mka_path = cand_mka
+                cand_mka = tmp_dir / "live.mka"
+                if write_aac_eld_mka(_iter_spooled_audio(aud_path), base_ts, cand_mka) > 0:
+                    mka_path = cand_mka
 
             ok, msg = _remux_ts_and_mka_to_mp4(
                 ffmpeg_exe,
@@ -1071,8 +1161,7 @@ class DirectStreamRecorder:
             pass
 
 
-def _read_spooled_audio(aud_path: Path) -> List[Tuple[float, bytes]]:
-    pkts: List[Tuple[float, bytes]] = []
+def _iter_spooled_audio(aud_path: Path) -> Iterator[Tuple[float, bytes]]:
     try:
         with open(aud_path, "rb") as fp:
             while True:
@@ -1085,7 +1174,10 @@ def _read_spooled_audio(aud_path: Path) -> List[Tuple[float, bytes]]:
                 payload = fp.read(length)
                 if len(payload) < length:
                     break
-                pkts.append((ts, payload))
+                yield (ts, payload)
     except OSError:
         pass
-    return pkts
+
+
+def _read_spooled_audio(aud_path: Path) -> List[Tuple[float, bytes]]:
+    return list(_iter_spooled_audio(aud_path))
