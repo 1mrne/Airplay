@@ -151,7 +151,7 @@ _AUDIO_LL_ERROR_MARKERS = (
 @dataclass
 class UxPlayConfig:
     exe_path: Path
-    receiver_name: str = "PC AirPlay Studio"
+    receiver_name: str = "AirPlay"
     preset_key: str = "moonlight"
     resolution_key: str = "4k_supersampled"
     decoder_key: str = "nvdec"
@@ -175,7 +175,7 @@ class UxPlayConfig:
         return self.base_port + 1
 
     def build_command(self, use_avdec: bool, use_standard_audio: bool = False) -> list[str]:
-        name = self.receiver_name.strip() or "PC AirPlay Studio"
+        name = self.receiver_name.strip() or "AirPlay"
         _, preset_args = PERFORMANCE_PRESETS.get(
             self.preset_key, PERFORMANCE_PRESETS["balanced"]
         )

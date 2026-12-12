@@ -30,7 +30,7 @@ function Set-AirPlayShortcut {
     $lnk.TargetPath       = $pythonw
     $lnk.Arguments        = '"AirPlay.pyw"'
     $lnk.WorkingDirectory = $projectDir
-    $lnk.Description      = 'PC AirPlay Studio'
+    $lnk.Description      = 'AirPlay'
     if (Test-Path -LiteralPath $iconPath) {
         $lnk.IconLocation = "$iconPath,0"
     }
@@ -46,11 +46,15 @@ if (Test-Path -LiteralPath $vbsDesktop) {
     Remove-Item -LiteralPath $vbsDesktop -Force -ErrorAction SilentlyContinue
 }
 
-# 1b. Create / update the Start Menu shortcut so Windows Search finds PC AirPlay Studio
+# 1b. Create / update the Start Menu shortcut so Windows Search finds AirPlay
 $startPrograms = [Environment]::GetFolderPath('Programs')
 $startShortcut = $null
 if (-not [string]::IsNullOrWhiteSpace($startPrograms) -and (Test-Path -LiteralPath $startPrograms)) {
-    $startShortcut = Join-Path $startPrograms 'PC AirPlay Studio.lnk'
+    $oldStartShortcut = Join-Path $startPrograms 'PC AirPlay Studio.lnk'
+    if (Test-Path -LiteralPath $oldStartShortcut) {
+        Remove-Item -LiteralPath $oldStartShortcut -Force -ErrorAction SilentlyContinue
+    }
+    $startShortcut = Join-Path $startPrograms 'AirPlay.lnk'
     Set-AirPlayShortcut -Path $startShortcut
 }
 

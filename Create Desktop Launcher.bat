@@ -9,5 +9,5 @@ if errorlevel 1 (
     exit /b 1
 )
 echo.
-echo Desktop and Start Menu shortcuts for PC AirPlay Studio are ready!
+echo Desktop and Start Menu shortcuts for AirPlay are ready!
 timeout /t 3 >nul

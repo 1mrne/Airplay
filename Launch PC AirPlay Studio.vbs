@@ -9,7 +9,7 @@ entryPyw   = fso.BuildPath(projectDir, "AirPlay.pyw")
 pythonw    = fso.BuildPath(projectDir, ".venv\Scripts\pythonw.exe")
 
 If Not fso.FileExists(entryPyw) Then
-    MsgBox "Could not find AirPlay.pyw in:" & vbCrLf & projectDir, vbCritical, "PC AirPlay Studio"
+    MsgBox "Could not find AirPlay.pyw in:" & vbCrLf & projectDir, vbCritical, "AirPlay"
     WScript.Quit 1
 End If
 
@@ -26,7 +26,7 @@ Else
         Err.Clear
         MsgBox "Python virtual environment (.venv) was not found in:" & vbCrLf & projectDir & vbCrLf & vbCrLf & _
                "Run PC-AirPlay-Studio-Setup.exe or create .venv first (see README.md).", _
-               vbExclamation, "PC AirPlay Studio"
+               vbExclamation, "AirPlay"
         WScript.Quit 1
     End If
     On Error GoTo 0

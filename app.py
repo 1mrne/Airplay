@@ -1,4 +1,4 @@
-"""PC AirPlay Studio — Clean, hardware-accelerated iOS AirPlay receiver for Windows 11."""
+"""AirPlay — Clean, hardware-accelerated iOS AirPlay receiver for Windows 11."""
 
 from __future__ import annotations
 
@@ -460,7 +460,7 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 
 def _default_config() -> dict[str, Any]:
     return {
-        "receiver_name": "PC AirPlay Studio",
+        "receiver_name": "AirPlay",
         "preset_key": "moonlight",
         "transport_mode": "auto",
         "resolution_key": "4k_supersampled",
@@ -1420,7 +1420,7 @@ class AirPlayReceiverWindow(QMainWindow):
         enable_ipc: bool = True,
     ) -> None:
         super().__init__()
-        self.setWindowTitle("PC AirPlay Studio")
+        self.setWindowTitle("AirPlay")
         self.setMinimumSize(720, 600)
         self.resize(900, 660)
 
@@ -1654,15 +1654,9 @@ class AirPlayReceiverWindow(QMainWindow):
 
         top_row = QHBoxLayout()
         top_row.setSpacing(8)
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        title_lbl = QLabel("PC AirPlay Studio")
+        title_lbl = QLabel("AirPlay")
         title_lbl.setObjectName("Wordmark")
-        self.subtitle_lbl = QLabel("iPhone optical mirror & lossless ALAC deck")
-        self.subtitle_lbl.setProperty("class", "Muted")
-        title_col.addWidget(title_lbl)
-        title_col.addWidget(self.subtitle_lbl)
-        top_row.addLayout(title_col, 1)
+        top_row.addWidget(title_lbl, 1)
 
         self.status_pill = StatusTally("Offline", dot_color="#5B6577", mono=True)
         self._apply_status_pill("Offline")
@@ -1683,7 +1677,7 @@ class AirPlayReceiverWindow(QMainWindow):
 
         self.quit_btn = QPushButton("Quit")
         self.quit_btn.setObjectName("QuitBtn")
-        self.quit_btn.setToolTip("Stop receiver and exit PC AirPlay Studio")
+        self.quit_btn.setToolTip("Stop receiver and exit AirPlay")
         self.quit_btn.clicked.connect(self._quit_app)
         top_row.addWidget(self.quit_btn)
         hero_layout.addLayout(top_row)
@@ -1756,7 +1750,7 @@ class AirPlayReceiverWindow(QMainWindow):
         name_hdr.addWidget(self.decoder_badge)
         setup_layout.addLayout(name_hdr)
 
-        self.name_input = QLineEdit("PC AirPlay Studio")
+        self.name_input = QLineEdit("AirPlay")
         self.name_input.setPlaceholderText("AirPlay receiver name")
         self.name_input.editingFinished.connect(self._persist_ui_settings)
         setup_layout.addWidget(self.name_input)
@@ -2250,7 +2244,7 @@ class AirPlayReceiverWindow(QMainWindow):
 
     def _build_tray(self) -> None:
         self.tray = QSystemTrayIcon(self._app_icon, self)
-        self.tray.setToolTip("PC AirPlay Studio")
+        self.tray.setToolTip("AirPlay")
 
         menu = QMenu(self)
         show_action = QAction("Show / Hide Window", self)
@@ -2259,7 +2253,7 @@ class AirPlayReceiverWindow(QMainWindow):
         self.tray_toggle_action = QAction("Start Receiver", self)
         self.tray_toggle_action.triggered.connect(self._toggle_server)
 
-        quit_action = QAction("Quit PC AirPlay Studio", self)
+        quit_action = QAction("Quit AirPlay", self)
         quit_action.triggered.connect(self._quit_app)
 
         menu.addAction(show_action)
@@ -2318,7 +2312,7 @@ class AirPlayReceiverWindow(QMainWindow):
         for w in widgets_blocked:
             w.blockSignals(True)
 
-        self.name_input.setText(str(self._config.get("receiver_name", "PC AirPlay Studio")))
+        self.name_input.setText(str(self._config.get("receiver_name", "AirPlay")))
 
         for combo, cfg_key, default_val in (
             (self.transport_combo, "transport_mode", "auto"),
@@ -2521,7 +2515,7 @@ class AirPlayReceiverWindow(QMainWindow):
             QMessageBox.warning(self, "Silent USB Direct", msg)
 
     def _persist_ui_settings(self) -> None:
-        self._config["receiver_name"] = self.name_input.text().strip() or "PC AirPlay Studio"
+        self._config["receiver_name"] = self.name_input.text().strip() or "AirPlay"
         self._config["preset_key"] = str(self.preset_combo.currentData() or "moonlight")
         self._config["transport_mode"] = str(self.transport_combo.currentData() or "auto")
         self._config["resolution_key"] = str(self.resolution_combo.currentData() or "4k_supersampled")
@@ -3329,7 +3323,7 @@ class AirPlayReceiverWindow(QMainWindow):
                 "[Whitelist] User confirmed one-time open start so current AirPlay iPhone can be trusted."
             )
 
-        receiver_name = self.name_input.text().strip() or "PC AirPlay Studio"
+        receiver_name = self.name_input.text().strip() or "AirPlay"
         if self._last_net_snap is not None and (time.monotonic() - self._last_net_snap_t) < 3.0:
             snap = self._last_net_snap
         else:
@@ -4320,10 +4314,10 @@ def _notify_existing_instance(command: str = "SHOW") -> bool:
 
 
 def _bring_existing_window_win32() -> bool:
-    """Fallback Win32 lookup to bring an existing PC AirPlay Studio window to the front."""
+    """Fallback Win32 lookup to bring an existing AirPlay window to the front."""
     try:
         user32 = get_user32()
-        hwnd = user32.FindWindowW(None, "PC AirPlay Studio")
+        hwnd = user32.FindWindowW(None, "AirPlay")
         if hwnd:
             user32.ShowWindow(hwnd, 5)  # SW_SHOW
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
@@ -4338,7 +4332,7 @@ def main() -> int:
     migrate_legacy_runtime_files()
     CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
     app = QApplication(sys.argv)
-    app.setApplicationName("PC AirPlay Studio")
+    app.setApplicationName("AirPlay")
     app.setQuitOnLastWindowClosed(False)
 
     smoke_test = "--smoke-test" in sys.argv
@@ -4373,8 +4367,8 @@ def main() -> int:
                     return 0
                 QMessageBox.information(
                     None,
-                    "PC AirPlay Studio Already Running",
-                    "PC AirPlay Studio is already running in the background (check your system tray).",
+                    "AirPlay Already Running",
+                    "AirPlay is already running in the background (check your system tray).",
                 )
                 return 0
         mutex_box[0] = mutex_handle

@@ -1,4 +1,4 @@
-"""Console-free Windows (.pyw) launcher for PC AirPlay Studio with crash logging."""
+"""Console-free Windows (.pyw) launcher for AirPlay with crash logging."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-# PC AirPlay Studio
+# AirPlay
 
 Hardware-accelerated iPhone screen mirroring, lossless ALAC audio, and zero-CPU capture studio for Windows 10/11.
 
@@ -18,7 +18,7 @@ Hardware-accelerated iPhone screen mirroring, lossless ALAC audio, and zero-CPU 
 2. Double-click it and click **Install / Update**.
 
 The installer automatically downloads and sets up:
-- Latest **PC AirPlay Studio** source from this repository
+- Latest **AirPlay** source from this repository
 - **Python 3.12** (if not already installed) + `.venv` & all Python packages
 - **UxPlay + GStreamer** hardware decoder runtime
 - **FFmpeg** via `winget` (for MP4 recording & 20s Replay)

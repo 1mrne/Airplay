@@ -61,7 +61,7 @@ namespace PCAirPlayStudioSetup
 
         public SetupForm()
         {
-            Text = "PC AirPlay Studio \u2014 Setup";
+            Text = "AirPlay \u2014 Setup";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -100,7 +100,7 @@ namespace PCAirPlayStudioSetup
         private void BuildUi()
         {
             var titleLbl = new Label();
-            titleLbl.Text = "PC AirPlay Studio";
+            titleLbl.Text = "AirPlay";
             titleLbl.Font = new Font("Segoe UI Semibold", 15f, FontStyle.Bold);
             titleLbl.ForeColor = FgPrimary;
             titleLbl.Location = new Point(22, 16);
@@ -159,13 +159,13 @@ namespace PCAirPlayStudioSetup
             compTitle.AutoSize = true;
             compCard.Controls.Add(compTitle);
 
-            _chkSource = AddCheck(compCard, "Download latest PC AirPlay Studio from GitHub (1mrne/Airplay)", 34, true);
+            _chkSource = AddCheck(compCard, "Download latest AirPlay from GitHub (1mrne/Airplay)", 34, true);
             _chkPython = AddCheck(compCard, "Install Python 3.12 (if missing) & Python dependencies (.venv)", 58, true);
             _chkUxPlay = AddCheck(compCard, "Pre-download UxPlay + GStreamer hardware decoder runtime", 82, true);
             _chkFfmpeg = AddCheck(compCard, "Install FFmpeg via winget (for MP4 Recording & 20s Replay)", 106, true);
             _chkAppleDevices = AddCheck(compCard, "Install Apple Devices USB driver (usbmuxd) if missing", 130, true);
             _chkShortcuts = AddCheck(compCard, "Create Desktop (AirPlay) & Start Menu shortcuts", 154, true);
-            _chkLaunch = AddCheck(compCard, "Launch PC AirPlay Studio after installation", 178, true);
+            _chkLaunch = AddCheck(compCard, "Launch AirPlay after installation", 178, true);
 
             // Status + Progress
             _statusLbl = new Label();
@@ -549,7 +549,7 @@ namespace PCAirPlayStudioSetup
                     string entryPyw = Path.Combine(installDir, "AirPlay.pyw");
                     if (File.Exists(entryPyw))
                     {
-                        AppendLog("[Launch] Starting PC AirPlay Studio...");
+                        AppendLog("[Launch] Starting AirPlay...");
                         var psi = new ProcessStartInfo();
                         psi.FileName = venvPythonw;
                         psi.Arguments = "\"AirPlay.pyw\"";
@@ -561,7 +561,7 @@ namespace PCAirPlayStudioSetup
 
                 SetProgress(100);
                 SetStatus("Installation complete! Use the 'AirPlay' Desktop shortcut anytime.", AccentGreen);
-                AppendLog("[Done] PC AirPlay Studio is ready.");
+                AppendLog("[Done] AirPlay is ready.");
             }
             catch (Exception ex)
             {
@@ -572,7 +572,7 @@ namespace PCAirPlayStudioSetup
                     MessageBox.Show(
                         this,
                         ex.Message,
-                        "PC AirPlay Studio Setup Error",
+                        "AirPlay Setup Error",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Error
                     );
@@ -831,7 +831,7 @@ namespace PCAirPlayStudioSetup
 
             // Also create Start Menu shortcut
             string startPrograms = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-            string startLnk = Path.Combine(startPrograms, "PC AirPlay Studio.lnk");
+            string startLnk = Path.Combine(startPrograms, "AirPlay.lnk");
             string iconPath = Path.Combine(installDir, "bin", "uxplay", "icon.ico");
 
             string psCmd = string.Format(
@@ -840,7 +840,7 @@ namespace PCAirPlayStudioSetup
                 "$s.TargetPath = '{1}'; " +
                 "$s.Arguments = '\"AirPlay.pyw\"'; " +
                 "$s.WorkingDirectory = '{2}'; " +
-                "$s.Description = 'PC AirPlay Studio'; " +
+                "$s.Description = 'AirPlay'; " +
                 "if (Test-Path -LiteralPath '{3}') {{ $s.IconLocation = '{3},0' }}; " +
                 "$s.Save()",
                 EscapePsSingle(startLnk),
